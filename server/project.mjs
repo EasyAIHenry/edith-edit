@@ -9,7 +9,15 @@ export const FOLDERS = { footage: "00 Footage", audio: "01 Audio", transcript: "
 export const VIDEO_EXT = new Set([".mp4", ".mov", ".m4v", ".mkv", ".avi", ".mts", ".webm"]);
 
 export const DEFAULTS = { pacing: "tight", captionStyle: "lime-pop", punchIn: true, names: "", script: "", goal: "", captions: true,
-  colour: "auto", look: "", voiceClean: true, music: "", musicLevel: 0, sfx: "off", retakes: "careful" };
+  colour: "auto", look: "", voiceClean: true, music: "", musicLevel: 0, sfx: "off", retakes: "careful",
+  exportSize: "1080", exportFps: "auto", exportQuality: "standard" };
+/** The export choices as numbers. Only these values exist; anything else falls back to the usual 1080 x 1920. */
+export function exportShape(o = {}) {
+  const w = { "720": 720, "1080": 1080, "2160": 2160 }[o.exportSize] || 1080;
+  const fps = { "24": [24, 1], "25": [25, 1], "30": [30, 1] }[o.exportFps] || null;                 // null = the frame rate of the edit
+  const crf = { small: 23, standard: 18, high: 15 }[o.exportQuality] || 18;
+  return { width: w, height: (w * 16) / 9, fps, crf, megabits: Math.round(({ small: 6, standard: 12, high: 20 }[o.exportQuality] || 12) * (w / 1080) ** 1.5) };
+}
 
 const README = (name) => `# ${name}
 
@@ -195,6 +203,9 @@ export function footageWriteStream(project, fileName) {
 export function soundAndLook(o = {}) {
   const out = {};
   if (["auto", "fix", "off", "look"].includes(o.colour)) out.colour = o.colour;
+  if (["720", "1080", "2160"].includes(o.exportSize)) out.exportSize = o.exportSize;
+  if (["auto", "24", "25", "30"].includes(o.exportFps)) out.exportFps = o.exportFps;
+  if (["small", "standard", "high"].includes(o.exportQuality)) out.exportQuality = o.exportQuality;
   if (typeof o.look === "string" && (o.look === "" || /^[A-Za-z0-9][A-Za-z0-9 ._()+-]{0,118}\.cube$/.test(o.look))) out.look = o.look;   // a file name in the looks library, never a path
   if (["off", "soft"].includes(o.sfx)) out.sfx = o.sfx;
   if (["careful", "bold"].includes(o.retakes)) out.retakes = o.retakes;

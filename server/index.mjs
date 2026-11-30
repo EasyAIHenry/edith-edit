@@ -53,7 +53,7 @@ const LOCAL_HOSTS = new Set([`127.0.0.1:${PORT}`, `localhost:${PORT}`]);
 const sameText = (a, b) => { const x = Buffer.from(String(a)), y = Buffer.from(String(b)); return x.length === y.length && crypto.timingSafeEqual(x, y); };
 const hasCookie = (req) => { const c = (req.headers.cookie || "").split(/;\s*/).find((v) => v.startsWith(COOKIE + "=")); return !!c && sameText(c.slice(COOKIE.length + 1), TOKEN); };
 const sessions = new Map();
-const TYPES = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml", ".png": "image/png", ".jpg": "image/jpeg", ".mp4": "video/mp4", ".json": "application/json", ".srt": "text/plain; charset=utf-8" };
+const TYPES = { ".webmanifest": "application/manifest+json", ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml", ".png": "image/png", ".jpg": "image/jpeg", ".mp4": "video/mp4", ".json": "application/json", ".srt": "text/plain; charset=utf-8" };
 
 // keyed by the real folder name, so two spellings of one project can never start two runs on it
 const session = (id) => { const project = loadProject(id); if (!sessions.has(project.id)) sessions.set(project.id, new Session(project)); return sessions.get(project.id); };

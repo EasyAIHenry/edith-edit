@@ -221,7 +221,7 @@ function ffmpegMany(args, opts) {
  * segments: [{ path, hasAudio, local0, local1, zoom }] with local frames in OUTPUT fps.
  * captions: { pattern, y, frames } or null.
  */
-export async function renderCut({ segments, fps, out, width = 1080, height = 1920, captions, loud, target = -14, onProgress, onChild, encoder = "libx264", sound = {} }) {
+export async function renderCut({ segments, fps, out, width = 1080, height = 1920, captions, loud, target = -14, onProgress, onChild, encoder = "libx264", sound = {}, outFps = null, crf = 18, megabits = 12 }) {
   const fpsNum = fps[0] / fps[1], F = `${fps[0]}/${fps[1]}`;
   const total = segments.reduce((n, s) => n + (s.local1 - s.local0), 0) / fpsNum;
   const args = ["-nostdin", "-v", "error", "-progress", "pipe:1", "-y", ...segmentInputs(segments, fpsNum)];
@@ -238,14 +238,19 @@ export async function renderCut({ segments, fps, out, width = 1080, height = 192
   // the sound: voice through its chain and set to the target, music stepped down under it, effects on top, one limiter at the end
   const tail = [...extra.pre, S.mixGraph({ ...mixOpts(sound, loud, target, total), labels: { voice: "ac", mix: "ao" } })];
   if (captions) tail.push(`[${capIndex}:v]format=rgba[cap]`, `[vc][cap]overlay=0:${captions.y}:format=auto:eof_action=pass[vo]`);
+  // the cut is always made at the edit's own frame rate, so every cut lands on the frame it was planned on; a different
+  // frame rate for the finished file is a last step on the joined picture
+  const OUT = Array.isArray(outFps) && outFps[0] > 0 && outFps[1] > 0 ? `${outFps[0]}/${outFps[1]}` : F;
+  tail.push(`[${captions ? "vo" : "vc"}]${OUT !== F ? `fps=${OUT},` : ""}format=yuv420p[vout]`);
   const graph = [...video, ...audioChain(segments, fpsNum), cat, ...tail].join(";");
   const graphFile = out + ".graph.txt";
   fs.mkdirSync(path.dirname(out), { recursive: true });
   fs.writeFileSync(graphFile, graph);
-  args.push((await ffmpegMajor()) >= 7 ? "-/filter_complex" : "-filter_complex_script", graphFile, "-map", captions ? "[vo]" : "[vc]", "-map", "[ao]");
-  if (encoder === "libx264") args.push("-c:v", "libx264", "-preset", "medium", "-crf", "18", "-profile:v", "high");
-  else args.push("-c:v", "h264_videotoolbox", "-b:v", "12M", "-profile:v", "high");
-  args.push("-pix_fmt", "yuv420p", "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709", "-r", F,
+  args.push((await ffmpegMajor()) >= 7 ? "-/filter_complex" : "-filter_complex_script", graphFile, "-map", "[vout]", "-map", "[ao]");
+  const q = Math.max(12, Math.min(28, Math.round(Number(crf) || 18))), mb = Math.max(2, Math.min(80, Math.round(Number(megabits) || 12)));
+  if (encoder === "libx264") args.push("-c:v", "libx264", "-preset", "medium", "-crf", String(q), "-profile:v", "high");
+  else args.push("-c:v", "h264_videotoolbox", "-b:v", `${mb}M`, "-profile:v", "high");
+  args.push("-pix_fmt", "yuv420p", "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709", "-r", OUT,
     "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2", "-movflags", "+faststart", out);
   try { await ffmpegMany(args, { collect: false, onStdout: progressReader(total, onProgress), onSpawn: onChild }); }
   finally { fs.rmSync(graphFile, { force: true }); }

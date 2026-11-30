@@ -74,6 +74,17 @@ h1 { font: 800 40px/1.08 var(--ui); letter-spacing: -1.2px; color: #fff; margin:
 .clip { display: flex; align-items: center; gap: 10px; background: var(--panel2); border: 1px solid var(--line); border-radius: 10px; padding: 8px 12px; font-size: 13px; }
 .clip .dot { width: 8px; height: 8px; border-radius: 4px; background: var(--assemble); flex: none; }
 .clip .nm { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #fff; }
+.clip-x { margin-left: auto; width: 24px; height: 24px; border-radius: 12px; color: var(--dim); font-size: 17px; line-height: 1; display: grid; place-items: center; flex: none; }
+.clip-x:hover, .clip-x:focus-visible { color: #fff; background: #2a2e34; }
+.style-row { display: flex; flex-wrap: wrap; gap: 6px; padding: 2px 16px 8px; }
+.result .style-row { padding: 6px 0 0; }
+.result .try { color: #aeb2ba; font-size: 12.5px; margin-top: 10px; }
+.chip-btn { font: 600 12px var(--ui); color: #d7d9dd; background: var(--bg); border: 1px solid var(--line); border-radius: 999px; padding: 5px 11px; }
+.chip-btn:hover { border-color: #3a3f47; }
+.chip-btn.on { border-color: var(--accent); color: #fff; background: #0e1a22; }
+.sheet-how p { font-size: 13px; margin: 0 0 10px; }
+.sheet-how b, .sheet-box p b { color: #fff; }
+button.sheet-row { width: 100%; text-align: left; cursor: pointer; }
 .clip .bar { width: 90px; height: 4px; border-radius: 2px; background: #2a2e34; overflow: hidden; }
 .clip .bar i { display: block; height: 100%; width: 0; background: var(--lime); }
 .field { margin-bottom: 16px; }
@@ -190,7 +201,7 @@ input[type=text]::placeholder { color: #565b64; }
 .check.look i { background: var(--warn); }
 .check b { display: block; color: #fff; font-weight: 500; }
 .check small { color: var(--dim); }
-.result { margin: 8px 16px; padding: 12px; border: 1px solid #3d4a14; background: #171c0c; border-radius: 12px; }
+.result { margin: 8px 16px; padding: 12px; border: 1px solid #14405a; background: #0c1a22; border-radius: 12px; }
 .result b { color: #fff; }
 .result .row { display: flex; gap: 8px; margin-top: 10px; }
 .options { border-top: 1px solid var(--line); margin-top: 8px; padding: 8px 0; }

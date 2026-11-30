@@ -81,7 +81,8 @@
 
   function renderPicked() {
     const box = $("#clips"); box.replaceChildren();
-    for (const p of picked) box.append(h("div", { class: "clip" }, h("span", { class: "dot" }), h("span", { class: "nm" }, p.name), h("span", { class: "dim" }, p.size ? `${big(p.size)}, copied in` : p.path ? "stays where it is" : ""), p.file ? (p.bar = h("span", { class: "bar" }, h("i"))) : null));
+    for (const p of picked) box.append(h("div", { class: "clip" }, h("span", { class: "dot" }), h("span", { class: "nm" }, p.name), h("span", { class: "dim" }, p.size ? `${big(p.size)}, copied in` : p.path ? "stays where it is" : ""), p.file ? (p.bar = h("span", { class: "bar" }, h("i"))) : null,
+      h("button", { class: "clip-x", type: "button", title: `Remove ${p.name}`, "aria-label": `Remove ${p.name}`, onclick: () => { if ($("#go").disabled) return; picked.splice(picked.indexOf(p), 1); if (!picked.length) $("#pname").value = ""; renderPicked(); } }, "×")));
     $("#setup").classList.toggle("hidden", !picked.length);
     $("#tips").classList.toggle("hidden", !!picked.length);
     $("#demo").classList.toggle("hidden", !!picked.length || !demo);
@@ -404,13 +405,29 @@
       res.append(h("b", {}, ex.status === "stale" ? "You changed the edit since this export." : "Your video is ready."), h("div", { class: "dim" }, `${ex.file} · ${clock(ex.duration)}`),
         h("div", { class: "row" }, h("button", { class: "ghost small", type: "button", onclick: () => setMode("final", true) }, "Play it"), h("button", { class: "ghost small", type: "button", onclick: () => api(`/api/projects/${enc(pid)}/reveal`, { method: "POST", body: { what: "export" } }) }, "Show in Finder")));
       for (const n of ex.notes || []) res.append(h("div", { class: "note" }, n));
+      // the moment the edit is done is the moment to offer a different feel
+      res.append(h("div", { class: "try" }, "Want a different feel? Try a style, then export again:"), styleChips({ ...S.project.options, ...(S.decisions.options || {}) }));
     }
+  }
+  // One-click styles: each sets a handful of choices in one go, and picking another undoes it.
+  const STYLES = [
+    ["Punchy", "Fast pace, bright captions, a punch-in on the cuts, soft effects", { pacing: "tight", captions: true, captionStyle: "lime-pop", punchIn: true, sfx: "soft" }],
+    ["Clean", "Natural pace, plain white captions, no punch-in, no effects", { pacing: "natural", captions: true, captionStyle: "clean", punchIn: false, sfx: "off" }],
+    ["One word", "One big word at a time, fast pace", { pacing: "tight", captions: true, captionStyle: "one-word", punchIn: true, sfx: "off" }],
+    ["Boxed", "The spoken word on a box, fast pace", { pacing: "tight", captions: true, captionStyle: "boxed", punchIn: true, sfx: "off" }],
+    ["No captions", "Only the cut, nothing on screen", { captions: false, sfx: "off" }],
+  ];
+  function styleChips(o) {
+    const cur = { pacing: o.pacing, captions: o.captions !== false, captionStyle: o.captionStyle, punchIn: o.punchIn !== false, sfx: o.sfx === "soft" ? "soft" : "off" };
+    return h("div", { class: "style-row" }, STYLES.map(([name, note, set]) =>
+      h("button", { class: "chip-btn" + (Object.entries(set).every(([k, v]) => cur[k] === v) ? " on" : ""), type: "button", title: note, onclick: () => { decide({ options: set }); toast(`Style: ${name}. ${note}.`); } }, name)));
   }
   function renderOptions() {
     const box = $("#options"); box.replaceChildren(); if (!S) return;
     const o = { ...S.project.options, ...(S.decisions.options || {}) };
     const sel = (value, opts, on) => { const s = h("select", { onchange: (e) => on(e.target.value) }, opts.map(([v, t]) => h("option", { value: v, selected: v === value }, t))); return s; };
     const sw = (on, fn) => h("button", { class: "switch" + (on ? " on" : ""), type: "button", role: "switch", "aria-checked": String(!!on), onclick: () => fn(!on) });
+    box.append(h("h3", {}, "TRY A STYLE"), styleChips(o));
     box.append(h("h3", {}, "LOOK AND PACE"),
       h("div", { class: "opt" }, "Pace", sel(o.pacing, [["tight", "Tight"], ["natural", "Natural"]], (v) => decide({ options: { pacing: v } }))),
       h("div", { class: "opt" }, "Captions", sel(o.captions === false ? "none" : o.captionStyle, [...Object.entries(EdithCaptions.STYLES).map(([k, s]) => [k, s.label]), ["none", "No captions"]], (v) => decide({ options: v === "none" ? { captions: false } : { captions: true, captionStyle: v } }))),
@@ -433,6 +450,11 @@
         sel(o.sfx === "soft" ? "soft" : "off", [["off", "Off"], ["soft", "Soft, on the cuts"]], (v) => decide({ options: { sfx: v } }))),
       o.sfx === "soft" ? h("div", { class: "opt" }, files.sfx.length ? `${files.sfx.length} sound${files.sfx.length > 1 ? "s" : ""} of your own` : "Built-in whoosh and pop", h("button", { class: "mini", type: "button", title: "A file with whoosh or pop in its name replaces the built-in one.", onclick: () => addSound("sfx") }, "Use my own…")) : null,
       h("div", { class: "opt-note" }, "You hear the sound in the finished video. The preview plays your voice as recorded."));
+    // ---- how the finished file is written
+    box.append(h("h3", {}, "EXPORT"),
+      h("div", { class: "opt", title: "The size of the finished 9:16 video. 1080p is right for Instagram, TikTok and Shorts." }, "Size", sel(o.exportSize || "1080", [["720", "720p (small)"], ["1080", "1080p (HD)"], ["2160", "4K"]], (v) => decide({ options: { exportSize: v } }))),
+      h("div", { class: "opt", title: "Same as footage keeps the frame rate your camera filmed at (50 and 60 are halved)." }, "Frame rate", sel(o.exportFps || "auto", [["auto", "Same as footage"], ["24", "24"], ["25", "25"], ["30", "30"]], (v) => decide({ options: { exportFps: v } }))),
+      h("div", { class: "opt", title: "Best makes a bigger file. Smaller file is fine for chat apps." }, "Quality", sel(o.exportQuality || "standard", [["small", "Smaller file"], ["standard", "Standard"], ["high", "Best"]], (v) => decide({ options: { exportQuality: v } }))));
   }
   /** Add a camera look (.cube) to the library, then use it on this project. */
   function addLook() {
@@ -703,6 +725,16 @@
       api(`/api/projects/${enc(pid)}/export`, { method: "POST" }).catch((e) => toast(e.message, true));
     });
     for (const b of $("#tabs").children) b.addEventListener("click", () => setMode(b.dataset.v, false));
+    // "Install as an app": the browser's own install, offered with one click when it lets us, explained in words when it does not
+    let offer = null; const ins = $("#install"), standalone = window.matchMedia("(display-mode: standalone)").matches;
+    window.addEventListener("beforeinstallprompt", (e) => { e.preventDefault(); offer = e; $("#in-go").classList.remove("hidden"); $("#in-how").classList.add("hidden"); });
+    window.addEventListener("appinstalled", () => { offer = null; ins.classList.add("hidden"); $("#install-home").classList.add("hidden"); toast("Installed. Edith edit is in your Dock."); });
+    if (standalone) $("#install-home").classList.add("hidden");
+    $("#install-home").addEventListener("click", () => { ins.classList.remove("hidden"); $("#in-close").focus(); });
+    $("#in-go").addEventListener("click", async () => { if (!offer) return; offer.prompt(); try { await offer.userChoice; } catch {} offer = null; $("#in-go").classList.add("hidden"); $("#in-how").classList.remove("hidden"); });
+    $("#in-close").addEventListener("click", () => ins.classList.add("hidden"));
+    ins.addEventListener("click", (e) => { if (e.target === ins) ins.classList.add("hidden"); });
+    window.addEventListener("keydown", (e) => { if (e.key === "Escape") ins.classList.add("hidden"); });
     const sheet = $("#feedback"), shut = () => sheet.classList.add("hidden");
     for (const b of ["#feedback-home", "#feedback-top"]) $(b).addEventListener("click", () => { sheet.classList.remove("hidden"); $("#fb-close").focus(); });
     $("#fb-close").addEventListener("click", shut);

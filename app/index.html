@@ -5,6 +5,9 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Edith edit</title>
 <link rel="icon" href="icon.png" type="image/png">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-512.png">
+<meta name="theme-color" content="#0b0c0e">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -15,8 +18,9 @@
     <div class="home-top">
       <div class="brand big"><img src="icon.png" alt="">Edith<span> edit</span></div>
       <div class="home-links">
+        <button id="install-home" class="ghost small" type="button" title="Give Edith edit its own window and its own icon in the Dock">Install as an app</button>
         <button id="feedback-home" class="ghost small hidden" type="button">Feedback</button>
-        <a id="waitlist" class="waitlist hidden" target="_blank" rel="noopener noreferrer">Join the waitlist</a>
+        <a id="waitlist" class="waitlist hidden" target="_blank" rel="noopener noreferrer">Get updates</a>
       </div>
     </div>
     <h1>Drop your footage in. Watch it get edited.</h1>
@@ -45,7 +49,7 @@
       </div>
       <ol id="demo-steps" class="demo-steps"></ol>
       <p id="demo-note" class="demo-note"></p>
-      <p id="demo-join" class="demo-join hidden">Want it when it is ready? <a id="waitlist-2" target="_blank" rel="noopener noreferrer">Join the waitlist</a>. One email when it is out, nothing else.</p>
+      <p id="demo-join" class="demo-join hidden">Want news about Edith edit? <a id="waitlist-2" target="_blank" rel="noopener noreferrer">Get updates by email</a>. You can unsubscribe at any time.</p>
     </section>
 
     <form id="setup" class="setup hidden" autocomplete="off">
@@ -148,6 +152,19 @@
   <input id="look-input" type="file" accept=".cube" hidden>
   <input id="sound-input" type="file" accept="audio/*,.mp3,.wav,.m4a,.aac,.aif,.aiff,.flac,.ogg" hidden>
   <canvas id="swarm" aria-hidden="true"></canvas>
+</div>
+<div id="install" class="sheet hidden" role="dialog" aria-modal="true" aria-labelledby="in-title">
+  <div class="sheet-box">
+    <h2 id="in-title">Edith edit as an app on your Mac</h2>
+    <p>It gets its own window and its own icon in the Dock, like any other app.</p>
+    <button id="in-go" class="sheet-row hidden" type="button"><b>Install now</b><span>One click. Your browser asks you to confirm.</span></button>
+    <div id="in-how" class="sheet-how">
+      <p><b>In Chrome or Edge:</b> click the small install icon at the right end of the address bar, or open the menu (three dots), then "Cast, save and share", then "Install page as app".</p>
+      <p><b>In Safari:</b> open the File menu and choose "Add to Dock".</p>
+    </div>
+    <p class="sheet-note">The app window works while Edith edit is running. Start it by typing edith-edit in Terminal. Windows and iPhone are not supported yet.</p>
+    <button id="in-close" class="ghost small" type="button">Close</button>
+  </div>
 </div>
 <div id="feedback" class="sheet hidden" role="dialog" aria-modal="true" aria-labelledby="fb-title">
   <div class="sheet-box">

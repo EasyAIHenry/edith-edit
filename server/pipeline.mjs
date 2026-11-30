@@ -11,7 +11,7 @@ import * as Snd from "./sound.mjs";
 import { renderCaptionFrames, findBrowser } from "./capframes.mjs";
 import { findLook, lookFilter, measureFrames, lookStats, findGrade, liftFilter } from "./look.mjs";
 import { listLooks, hasLook, lookPart, matchLook, makerName } from "./looks.mjs";
-import { P, saveProject, readDecisions, writeDecisions, snapshotDecisions, cleanDecisions, DEFAULTS } from "./project.mjs";
+import { P, saveProject, readDecisions, writeDecisions, snapshotDecisions, cleanDecisions, DEFAULTS, exportShape } from "./project.mjs";
 import { run, readJson, writeJson, writeText, exists, safeName } from "./util.mjs";
 
 const STEPS = [
@@ -289,7 +289,9 @@ export class Session extends EventEmitter {
     const ck = this.colourKey(), o = this.options(), p = this.soundPlan(this.s.edit, o);
     // a project exported before sound existed keeps its hash: the sound only counts once something other than the old default is in play
     const snd = p.music || p.cues.length ? [p.clean, p.music, p.musicLevel, p.cues.length, p.own.whoosh, p.own.pop] : p.clean ? [] : ["voice as recorded"];
-    return hash(JSON.stringify([this.s.edit.segments, this.s.captions, o.captionStyle, readDecisions(this.project).captionStyleCustom, ...(ck ? [ck] : []), ...snd]));
+    // the export choices count only when one of them is not the usual one, so older exports are not marked out of date
+  const exp = o.exportSize !== "1080" || o.exportFps !== "auto" || o.exportQuality !== "standard" ? [o.exportSize, o.exportFps, o.exportQuality] : [];
+    return hash(JSON.stringify([this.s.edit.segments, this.s.captions, o.captionStyle, readDecisions(this.project).captionStyleCustom, ...(ck ? [ck] : []), ...snd, ...exp]));
   }
 
   // ---------------------------------------------------------------- sound
@@ -421,7 +423,7 @@ export class Session extends EventEmitter {
       if (await this.ensureGrades().catch(() => false)) this.rebuild(true);
       const segments = this.renderSegments(), editHash = this.editHash();
       if (segments.length > 1500) throw new Error("This edit has more cuts than one export can handle. Choose Natural pacing or export it in two parts.");
-      const notes = [];
+      const notes = [], shape = exportShape(o);
       const { sound, plan } = await this.buildSound(snap.edit, o, notes);
       const loud = await measureLoudness({ segments, fps, sound }).catch(() => null);
       let audit = null;
@@ -433,7 +435,7 @@ export class Session extends EventEmitter {
       }
       if (snap.captions.length) {
         this.step("export", "active", "Drawing the captions");
-        try { cap = await renderCaptionFrames({ captions: snap.captions, style: o.captionStyle, custom: d.captionStyleCustom, totalFrames: snap.edit.frames, onChild: this.track }); }
+        try { cap = await renderCaptionFrames({ captions: snap.captions, style: o.captionStyle, custom: d.captionStyleCustom, totalFrames: snap.edit.frames, width: shape.width, height: shape.height, onChild: this.track }); }
         catch (e) { notes.push(`Captions could not be burned in (${e.message}). The .srt file is next to the video.`); }
         if (!cap && !notes.length) notes.push("No browser was found to draw the captions, so they are in the .srt file next to the video instead.");
       }
@@ -445,10 +447,11 @@ export class Session extends EventEmitter {
       this.step("export", "active", "Rendering the video");
       let last = 0;
       await renderCut({ segments, fps, out: part, captions: cap, loud, sound, encoder: enc.x264 ? "libx264" : "h264_videotoolbox", onChild: this.track,
+        width: shape.width, height: shape.height, outFps: shape.fps, crf: shape.crf, megabits: shape.megabits,
         onProgress: (p) => { if (p - last > 0.02) { last = p; this.send("export", { export: { status: "working", p } }); } } });
       this.step("export", "done");
       this.step("checks", "active", "Reading the finished video back");
-      const checks = await this.verify(part, loud, cap, notes, snap, { sound, plan, audit });
+      const checks = await this.verify(part, loud, cap, notes, snap, { sound, plan, audit }, shape);
       fs.renameSync(part, out); part = null;
       writeText(out.replace(/\.mp4$/, ".srt"), A.toSrt(snap.captions, fpsNum));
       const info = checks.info;
@@ -518,11 +521,11 @@ export class Session extends EventEmitter {
   }
 
   /** The checks a careful editor would do before showing anyone: read the cut back, measure it, look for long gaps. */
-  async verify(out, loud, cap, notes, snap = { edit: this.s.edit, captions: this.s.captions, lines: readDecisions(this.project).lines }, snd = null) {
+  async verify(out, loud, cap, notes, snap = { edit: this.s.edit, captions: this.s.captions, lines: readDecisions(this.project).lines }, snd = null, shape = exportShape(this.options())) {
     const info = await inspectExport(out), list = [];
     const fpsNum = this.project.fps[0] / this.project.fps[1], d = { lines: snap.lines }, edit = snap.edit;
     const want = edit.duration;
-    list.push({ id: "format", label: "9:16, right length", ok: info.width === 1080 && info.height === 1920 && Math.abs(info.duration - want) < 0.25, detail: `${info.width}x${info.height} · ${info.duration.toFixed(1)} s (planned ${want.toFixed(1)} s)` });
+    list.push({ id: "format", label: "9:16, right length", ok: info.width === shape.width && info.height === shape.height && Math.abs(info.duration - want) < 0.25, detail: `${info.width}x${info.height} · ${info.duration.toFixed(1)} s (planned ${want.toFixed(1)} s)` });
     list.push({ id: "loud", label: "Voice at -14 LUFS, no clipping", ok: info.lufs != null && Math.abs(info.lufs + 14) <= 1.0 && (info.truePeak ?? 0) <= -0.5, detail: info.lufs != null ? `${info.lufs.toFixed(1)} LUFS · peak ${info.truePeak?.toFixed(1)} dB` : "could not measure" });
     // longest silence left inside the cut
     const kept = this.s.atoms.filter((a) => A.isKept(a, d.lines)).map((a) => [A.rawToEdit(edit.segments, fpsNum, a.t0 + 0.001), A.rawToEdit(edit.segments, fpsNum, a.t1 - 0.001)]).filter((x) => x[0] != null && x[1] != null);

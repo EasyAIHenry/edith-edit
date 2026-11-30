@@ -42,8 +42,8 @@ To remove it: delete `~/.edith-edit` and the `edith-edit` command the installer 
 ### First video
 
 1. Drop a raw take onto the page, or click "choose files".
-2. Press "Edit it" and watch: it listens, cuts the dead air and the earlier takes, lays the captions, and exports.
-3. Click any line in the transcript to cut it or bring it back. Press "Export again".
+2. Picked a wrong clip? The × on its row takes it off the list. Then press "Edit it" and watch: it listens, cuts the dead air and the earlier takes, lays the captions, and exports.
+3. Click any line in the transcript to cut it or bring it back. Want a different feel? Pick a style (Punchy, Clean, One word, Boxed, No captions). Press "Export again".
 
 The first edit of a take takes a few minutes, mostly the listening. A small "See it work" recording can sit on the start screen; it is not part of the download.
 
@@ -86,8 +86,24 @@ Check it works: `npm test` (tests on invented content, no footage needed).
 | Repeats and false starts cut | Rules, not AI: a phrase that is started, dropped and started again; a line said again later in the same or nearly the same words; "sorry, one more time" and the line before it. The last read always wins. Anything the rules are unsure about is left in and marked "check" for you. |
 | Captions, word by word | 1 to 4 words at a time, timed to the voice, with the spoken word highlighted. The same drawing code makes the preview and the export, so what you see is what you get. |
 | Sound: voice, music, effects | Decided with the edit, heard in the finished video. **Voice clean-up** (on by default): the room noise is measured in your own pauses and turned down by at most 10 dB, a gentle tone shaping and a 2:1 compressor even out loud and quiet words, and a limiter holds the peaks. **Music** (your own file, from `07 Music`): looped or cut to the length of the edit, faded in and out, set about 10 dB under your voice and stepped down to about 16 dB under while you speak. **Sound effects** (off by default): a soft whoosh where the picture punches in and a pop where it goes back, at least 2.5 seconds apart, about 22 dB under your voice. The built-in ones are made by the app; a file of your own in `08 Sound effects` with whoosh or pop in its name replaces them, and is set to the same quiet level however loud the file is. |
-| Voice levelled and exported | Two-pass loudness to -14 LUFS, kept parts joined with a slight punch-in on alternate cuts, fitted to 1080x1920, flat (log) colour corrected, captions burned in. The colour correction is gentle and has hard caps: blacks are deepened, contrast is opened (at most 1.6x), colour is raised (at most 2x) and brights are rolled off instead of clipped. Hue is never touched, and the corrected frames are measured to make sure the picture is not darker than the footage. The preview gets the same correction, so it matches the export. Switch it off with Colour: Leave as filmed. Only the kept parts are decoded, so a long take does not make a slow export. An `.srt` caption file is saved next to the video. |
+| Voice levelled and exported | Two-pass loudness to -14 LUFS, kept parts joined with a slight punch-in on alternate cuts, fitted to 9:16 at the size you pick (1080x1920 by default), flat (log) colour corrected, captions burned in. The colour correction is gentle and has hard caps: blacks are deepened, contrast is opened (at most 1.6x), colour is raised (at most 2x) and brights are rolled off instead of clipped. Hue is never touched, and the corrected frames are measured to make sure the picture is not darker than the footage. The preview gets the same correction, so it matches the export. Switch it off with Colour: Leave as filmed. Only the kept parts are decoded, so a long take does not make a slow export. An `.srt` caption file is saved next to the video. |
 | Checked before you see it | Reads the finished file back: right size and length, loudness, longest pause left, and the whole cut transcribed again and compared with the plan word for word. When colour was corrected, six moments of the finished video are measured against the same moments of the footage: more contrast, more colour, not darker. | With sound: how much room noise the clean-up took out (measured on your own pauses and phrases), how far the music sits under your voice, and that every effect was placed and none peaks above -11 dB.
+
+## Export settings
+
+Under EXPORT you choose how the finished file is made. The video is always 9:16.
+
+| Setting | Choices |
+|---|---|
+| Size | 720p (small, quick to send), 1080p (the default), 4K |
+| Frame rate | Same as footage (the default), 24, 25 or 30 frames a second |
+| Quality | Smaller file, Standard, Best |
+
+Captions are drawn at the size you pick. Changing a setting marks the last export as out of date, so you know to export again. 50 and 60 frames a second are not offered: the edit itself runs at half of a 50 or 60 fps source.
+
+## Install as an app
+
+The start screen has an "Install as an app" button. In Chrome or Edge it puts Edith edit in its own window with an icon in your Dock; in Safari it shows the menu path (File, Add to Dock). This is a window onto the app that is running on your Mac: start it first with `edith-edit`, as before. It does not start the engine for you. Windows and iPhone are not supported yet.
 
 ## Colour and camera looks
 
