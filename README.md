@@ -1,0 +1,171 @@
+# Edith edit
+
+Drop your footage in. Watch it get edited. Change anything after.
+
+Edith edit is a small app for people who talk to a camera and do not enjoy editing. You give it your raw clips. It makes a tidy project folder on your own drive, cuts the dead air, keeps the last clean read of every line, adds captions, and exports a 9:16 video. You watch each step happen on a timeline, and afterwards you can bring any cut back or cut more with one click.
+
+Everything runs on your own computer. Nothing is uploaded.
+
+**Status: early version (v0.2, 30 Nov 2026). Mac only. It works, it is still rough, and it has been tested on few people's footage so far.** Free to use under the [Functional Source License](LICENSE.md): use it, change it, share it, but do not sell it or build a competing product from it.
+
+A smaller, simpler taste of it lives at [Edith Lite](https://github.com/EasyAIHenry/edith-lite).
+
+## Install
+
+**Mac** (Apple silicon or Intel). Paste this into Terminal:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/EasyAIHenry/edith-edit/main/install.sh | bash
+```
+
+What it does, in order:
+
+1. Installs `ffmpeg`, `whisper-cpp` and `node` with [Homebrew](https://brew.sh) if you don't have them. It asks before installing Homebrew itself.
+2. Downloads Edith edit into `~/.edith-edit`. No sudo; nothing goes outside your home folder except the Homebrew packages.
+3. Downloads the speech model (1.6 GB, one time) from the official whisper.cpp page and checks it against its published fingerprint. For a smaller one (490 MB, English only, spells names less well), put `EDITH_SMALL=1` before `bash`.
+4. Adds the `edith-edit` command and opens the app in your browser.
+
+Read [install.sh](install.sh) first if you like. It is short.
+
+After that, open it any time by typing this in Terminal:
+
+```bash
+edith-edit
+```
+
+Leave that Terminal window open while you edit. Your projects are saved in `~/Movies/Edith edit`.
+
+For captions burned into the video you need Chrome, Edge or Brave on the Mac. Without one, captions come as a separate `.srt` file.
+
+To remove it: delete `~/.edith-edit` and the `edith-edit` command the installer made (it prints the exact line at the end).
+
+### First video
+
+1. Drop a raw take onto the page, or click "choose files".
+2. Press "Edit it" and watch: it listens, cuts the dead air and the earlier takes, lays the captions, and exports.
+3. Click any line in the transcript to cut it or bring it back. Press "Export again".
+
+The first edit of a take takes a few minutes, mostly the listening. A small "See it work" recording can sit on the start screen; it is not part of the download.
+
+### Tell us what to fix
+
+The **Feedback** button in the app opens a short form, and a public board where you can read other people's ideas and vote: [ideas board](https://github.com/EasyAIHenry/edith-lite/discussions/categories/ideas). Outside code is not being accepted yet; ideas and bug reports are very welcome.
+
+## Run it from the code
+
+You need a Mac with Node 22 or newer, `ffmpeg`, `whisper-cli` (whisper.cpp) with a model file, and Chrome (or Edge, Brave, Chromium) for drawing captions.
+
+```bash
+npm start
+```
+
+Then open http://127.0.0.1:4317/ in your browser. There is nothing to install with npm: the app has no third-party packages.
+
+Settings, all optional, as environment variables:
+
+| Variable | What it does | Default |
+|---|---|---|
+| `EDITH_PROJECTS_DIR` | Where project folders are made | `~/Movies/Edith edit` |
+| `EDITH_WHISPER_MODEL` | Path to a whisper.cpp model file | first one found in `~/models` |
+| `EDITH_PORT` | Port on this computer | `4317` |
+| `EDITH_OPEN=1` | Open the browser when the app starts | off |
+| `EDITH_LINK_HOST` + `EDITH_LINK_USERS` | Private link for your other devices through Tailscale (see Safety) | off |
+| `EDITH_NO_AGENT=1` | Start with the AI connector off | on |
+| `EDITH_WAITLIST_URL` | An https link to your own sign-up form. Shows "Join the waitlist" on the start screen. The app only links to it; no email passes through the app | off |
+| `EDITH_FEEDBACK_URL`, `EDITH_COMMUNITY_URL` | https links to your own feedback form and to a public place where people read and vote on ideas. Shows a Feedback button. The app only opens them | off |
+
+Check it works: `npm test` (tests on invented content, no footage needed).
+
+## What each step really does
+
+| Step you see | What happens underneath |
+|---|---|
+| Footage organised | Makes the project folder. A clip on the same drive is cloned in (instant, no extra space). A clip on another drive stays where it is and is linked, so a 10 GB take is not copied behind your back. A clip dragged into the window is copied in. Originals are never changed. Six frames of each clip are measured to tell flat "log" footage (for example DJI D-Log, which is labelled as ordinary video) from normal footage: flat means nothing in the picture is near black, the tones sit close together and the colours are faint, all three at once. Normal footage is left exactly as filmed. |
+| Whole take listened to | Pulls the voice out with ffmpeg, measures the level every 10 ms, and finds every stretch of speech with silence either side (a "phrase"). The speech is transcribed on this computer with whisper.cpp. Any stretch with a lot of sound but few words is listened to a second time on its own, because speech-to-text likes to fold a repeated line into one. |
+| Dead air cut | Silence between phrases is trimmed to about 0.18 s (Tight) or 0.3 s (Natural). Cuts only ever fall in silence, so a word is never clipped. |
+| Repeats and false starts cut | Rules, not AI: a phrase that is started, dropped and started again; a line said again later in the same or nearly the same words; "sorry, one more time" and the line before it. The last read always wins. Anything the rules are unsure about is left in and marked "check" for you. |
+| Captions, word by word | 1 to 4 words at a time, timed to the voice, with the spoken word highlighted. The same drawing code makes the preview and the export, so what you see is what you get. |
+| Sound: voice, music, effects | Decided with the edit, heard in the finished video. **Voice clean-up** (on by default): the room noise is measured in your own pauses and turned down by at most 10 dB, a gentle tone shaping and a 2:1 compressor even out loud and quiet words, and a limiter holds the peaks. **Music** (your own file, from `07 Music`): looped or cut to the length of the edit, faded in and out, set about 10 dB under your voice and stepped down to about 16 dB under while you speak. **Sound effects** (off by default): a soft whoosh where the picture punches in and a pop where it goes back, at least 2.5 seconds apart, about 22 dB under your voice. The built-in ones are made by the app; a file of your own in `08 Sound effects` with whoosh or pop in its name replaces them, and is set to the same quiet level however loud the file is. |
+| Voice levelled and exported | Two-pass loudness to -14 LUFS, kept parts joined with a slight punch-in on alternate cuts, fitted to 1080x1920, flat (log) colour corrected, captions burned in. The colour correction is gentle and has hard caps: blacks are deepened, contrast is opened (at most 1.6x), colour is raised (at most 2x) and brights are rolled off instead of clipped. Hue is never touched, and the corrected frames are measured to make sure the picture is not darker than the footage. The preview gets the same correction, so it matches the export. Switch it off with Colour: Leave as filmed. Only the kept parts are decoded, so a long take does not make a slow export. An `.srt` caption file is saved next to the video. |
+| Checked before you see it | Reads the finished file back: right size and length, loudness, longest pause left, and the whole cut transcribed again and compared with the plan word for word. When colour was corrected, six moments of the finished video are measured against the same moments of the footage: more contrast, more colour, not darker. | With sound: how much room noise the clean-up took out (measured on your own pauses and phrases), how far the music sits under your voice, and that every effect was placed and none peaks above -11 dB.
+
+## Colour and camera looks
+
+Flat "log" footage (DJI D-Log M, Sony S-Log, Apple Log, Insta360 I-Log) looks grey until it is corrected. The Colour choice has four kinds of answer:
+
+- **Auto** (the default). Normal footage is left as filmed. Flat footage is corrected: if your looks library has the camera maker's own look for the camera that filmed the clip, that look is used and the brightness is then balanced, so a dark take does not stay dark. Otherwise the picture is measured and corrected by the app.
+- **Measured fix.** Always the app's own measured correction, never a look file.
+- **A look you pick.** Any look in your library, on every clip.
+- **Leave as filmed.**
+
+A look is a `.cube` file (a 3D LUT). The app ships none: each maker licenses its own, so you download the one for your camera from the maker's site and add it with Colour, "Add a look file". It goes into your own library (`~/Library/Application Support/Edith edit/looks`, or `EDITH_LOOKS_DIR`), which every project shares. Before a file is trusted it is read line by line: only a title, the size, the range lines and exactly size x size x size rows of three numbers are accepted.
+
+The camera is worked out from what the file says about itself (its tags, the tracks a camera adds, its name). The look whose name carries the maker, and if possible the model, is chosen. Checked on real DJI Osmo Pocket 3 footage with DJI's own look. The Sony, iPhone and Insta360 rules follow those makers' usual file marks and have not been checked on real footage yet.
+
+## The cursors
+
+While an edit is made, coloured, named cursors with motion trails work across the transcript, the preview and the timeline. Each one stands for something that really happened: a clip laid on the timeline, a line heard (carried from that moment of the voice track up to the transcript), a gap closed, a phrase dropped (struck in the transcript, then marked on the timeline), a caption placed, the frame fitted to 9:16, the export moving along the three tracks, a check passed. Nothing is drawn that the engine did not do.
+
+"Replay the edit" (above the timeline) shows the same results again from the start, for watching or screen recording. It changes nothing and recomputes nothing; the listening part is shortened.
+
+## Your project folder
+
+```
+20261129 My video/
+  00 Footage      your clips, untouched
+  01 Audio        the voice, used for listening
+  02 Transcript   every word with times; transcript.txt is the cut as it will be heard
+  03 Edit         decisions.json (your choices), edit.json (the edit, written by the app), history
+  04 Previews     small preview copies, safe to delete
+  05 Exports      finished videos v1, v2 ... and .srt files
+  06 Styles       caption looks for this project
+  07 Music        a music track of your own, if you add one
+  08 Sound effects  sounds of your own, if you add any
+  README.md       this layout, in plain words
+  AGENTS.md       how an AI assistant should edit this project
+```
+
+## Using your own Claude or ChatGPT
+
+There are two ways, and both use the AI plan you already pay for, inside that company's own app, which is what both Anthropic and OpenAI allow. Edith edit never asks for your Claude or ChatGPT login.
+
+**1. The connector (30 Nov 2026).** The panel "YOUR OWN AI" in the editor shows one line to paste into Terminal, once, for Claude Code (also the Code tab of the Claude app) or for Codex and ChatGPT. After that your assistant can see your projects and ask the open app to make changes. You watch them land: an orange cursor with the assistant's name moves to the lines it cut. What the assistant can do, and nothing else:
+
+| Tool | What it does |
+|---|---|
+| `list_projects` | Names of your projects |
+| `get_transcript` | Every phrase with its number, whether it is in or cut, why, the pause before it, and what the app was unsure about |
+| `get_status` | Length of the edit, whether a job is running, the last export and its checks |
+| `set_lines` | Cut or keep phrases by number |
+| `set_look` | Pace, captions on or off, caption look, punch in, colour, Careful or Bold, caption spelling |
+| `undo_last_change` | Puts the last change back (there is also an "Undo last change" button in the panel) |
+| `export_video` | Starts an export |
+
+It cannot read or change your footage, run a program, or reach outside your projects folder. Tested with Claude Code in a single run on a real 5:24 take where the script was re-said in different words: the rules alone left 2:12, Claude brought it to 1:27 and listed its judgement calls. Codex, the ChatGPT app and Claude Desktop are not tested yet.
+
+How it works: the app opens a private door, a socket file in `~/.edith-edit` that only your user can open, with a fresh key each time the app starts. The pasted line tells your assistant to start a tiny bridge program (`mcp/server.mjs`) that carries its requests through that door. Nothing listens on the network. To remove it: `claude mcp remove edith-edit` or `codex mcp remove edith-edit`. Set `EDITH_NO_AGENT=1` to start the app with the door shut.
+
+**2. The project folder.** Open the project folder with Claude or ChatGPT and ask for changes. `AGENTS.md` in the folder tells the assistant what it may change: one small file, `03 Edit/decisions.json`. When that file is saved, the open app reloads and shows the change on the timeline.
+
+## What it does not do yet
+
+- Sound in the preview. Music, effects and the cleaned voice are heard in the finished video; the preview plays your voice as recorded.
+- Echo removal. The clean-up turns steady room noise down; it does not take the room's echo out of your voice.
+- B-roll, titles, covers.
+- Framing by face. It fills 9:16 from the centre, leaning to the top.
+- Judging meaning by itself. A retake that is worded quite differently, or a sentence that makes no sense, is marked "check" or missed. A connected Claude or ChatGPT does this part (see above).
+- Windows. A packaged, signed download.
+
+## Safety
+
+- The app only listens on this computer (127.0.0.1). It refuses requests that do not come from its own page (Host, Origin and a per-session cookie are all checked), so a web site you visit cannot talk to it.
+- Programs (ffmpeg, whisper) are always run with a list of arguments, never a command line built from a file name.
+- Every file path is checked to be inside the projects folder.
+- The page has a strict content security policy and never turns text into HTML.
+- The AI connector is a socket file only your user can open (folder 0700, file 0600) plus a key that changes every start. Every request is checked: known tools only, project names and phrase numbers validated, at most 40 changes a minute. Text inside a project (transcripts, file names) is handed to the assistant labelled as data, never as instructions.
+- Private link (off by default). The app never listens on the network. If you use Tailscale, `tailscale serve --bg --https=443 http://127.0.0.1:4317` on this Mac carries requests from your own signed-in devices to it over an encrypted link. The app lets one in only when it arrives for the name in `EDITH_LINK_HOST` and carries the Tailscale login listed in `EDITH_LINK_USERS` (Tailscale stamps each request with the account it came from and removes forged stamps). Over the link, clips are dragged in and copied; a file can never be named by its path, and windows on the Mac (file chooser, Finder) are not opened. Switch it off with `tailscale serve --https=443 off`.
+- No accounts, no tracking, no network calls. The Feedback and waitlist buttons only open a page in your browser; the app sends nothing itself.
+
+## Tools it relies on
+
+ffmpeg (video and sound), whisper.cpp with an OpenAI Whisper model (speech to text, MIT), and the system's Chrome-type browser (caption drawing). None of them are included in this repository: the installer gets them from Homebrew and from the whisper.cpp model page, each under its own licence.

@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Edith edit</title>
+<link rel="icon" href="icon.png" type="image/png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<!-- ============================== start screen: what to put in ============================== -->
+<div id="home" class="screen">
+  <div class="home-wrap">
+    <div class="home-top">
+      <div class="brand big"><img src="icon.png" alt="">Edith<span> edit</span></div>
+      <div class="home-links">
+        <button id="feedback-home" class="ghost small hidden" type="button">Feedback</button>
+        <a id="waitlist" class="waitlist hidden" target="_blank" rel="noopener noreferrer">Join the waitlist</a>
+      </div>
+    </div>
+    <h1>Drop your footage in. Watch it get edited.</h1>
+    <p class="lead">Talk to the camera, fluff a line, say it again. Edith cuts the dead air, keeps your last clean read of every line, adds captions, and hands you a 9:16 video. Then you can change anything.</p>
+
+    <div id="drop" class="drop" tabindex="0" role="button" aria-label="Drop your clips here or choose files">
+      <div class="drop-icon" aria-hidden="true"><svg viewBox="0 0 48 48" width="44" height="44"><path d="M24 32V10m0 0-8 8m8-8 8 8M9 30v6a3 3 0 0 0 3 3h24a3 3 0 0 0 3-3v-6" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
+      <div class="drop-title">Drop your clips here</div>
+      <div class="drop-sub">or <button id="choose" class="link" type="button">choose files</button>. <span id="drop-how">One take or many. MP4 or MOV.</span></div>
+      <input id="file-input" type="file" accept="video/*,.mp4,.mov,.m4v,.mkv,.avi,.mts,.webm" multiple hidden>
+    </div>
+
+    <div id="tips" class="tips">
+      <div><b>Film it your way.</b> One long take with retakes in it works best.</div>
+      <div><b>Fluffed a line?</b> Pause, then say the whole line again. The last read wins.</div>
+      <div><b>Want to be sure?</b> Say "one more time" and Edith drops the line before it.</div>
+    </div>
+
+    <section id="demo" class="demo hidden" aria-label="See it work">
+      <div class="eyebrow">SEE IT WORK</div>
+      <h2 id="demo-title"></h2>
+      <div class="demo-video">
+        <video id="demo-video" muted loop playsinline preload="metadata"></video>
+        <button id="demo-toggle" class="demo-toggle" type="button" aria-label="Pause or play the demo">❚❚</button>
+        <div class="demo-bar"><i id="demo-fill"></i></div>
+      </div>
+      <ol id="demo-steps" class="demo-steps"></ol>
+      <p id="demo-note" class="demo-note"></p>
+      <p id="demo-join" class="demo-join hidden">Want it when it is ready? <a id="waitlist-2" target="_blank" rel="noopener noreferrer">Join the waitlist</a>. One email when it is out, nothing else.</p>
+    </section>
+
+    <form id="setup" class="setup hidden" autocomplete="off">
+      <div id="clips" class="clips"></div>
+      <div class="field">
+        <label for="pname">Name this video</label>
+        <input id="pname" type="text" maxlength="80" placeholder="My video">
+      </div>
+      <div class="field">
+        <label>How tight should the cut be?</label>
+        <div class="seg" id="pacing">
+          <button type="button" data-v="tight" class="on"><b>Tight</b><span>Reels and TikTok. Pauses cut right down.</span></button>
+          <button type="button" data-v="natural"><b>Natural</b><span>A little room to breathe between lines.</span></button>
+        </div>
+      </div>
+      <div class="field">
+        <label>Captions</label>
+        <div class="styles" id="styles"></div>
+      </div>
+      <div class="field">
+        <label for="names">Names to spell right <em>(optional)</em></label>
+        <input id="names" type="text" maxlength="300" placeholder="Claude Code, Codex, your brand, your name">
+      </div>
+      <div class="actions">
+        <button id="go" class="primary" type="submit">Edit it</button>
+        <button id="reset" class="ghost" type="button">Start over</button>
+        <span id="setup-note" class="note"></span>
+      </div>
+    </form>
+
+    <div id="tools" class="tools hidden"></div>
+
+    <div id="recent" class="recent hidden">
+      <h2>Your projects</h2>
+      <div id="recent-list"></div>
+      <div class="note" id="recent-folder"></div>
+    </div>
+  </div>
+</div>
+
+<!-- ============================== the editor ============================== -->
+<div id="editor" class="screen hidden">
+  <header id="topbar">
+    <button id="back" class="brand" title="Back to your projects"><img src="icon.png" alt="">Edith<span> edit</span></button>
+    <div id="title" class="title"></div>
+    <div class="top-actions">
+      <button id="feedback-top" class="ghost small hidden" type="button" title="Tell us what broke or what you want">Feedback</button>
+      <button id="open-folder" class="ghost small" type="button" title="Show this project's folder">Project folder</button>
+      <button id="export" class="export" type="button"><i></i><span>Export video</span></button>
+    </div>
+  </header>
+
+  <main id="main">
+    <section id="transcript" aria-label="Transcript">
+      <div class="panel-head"><span>TRANSCRIPT</span><span id="t-hint" class="dim"></span></div>
+      <div id="t-body" class="t-body"></div>
+    </section>
+
+    <section id="stage" aria-label="Preview">
+      <div id="frame" class="frame">
+        <video id="video" playsinline preload="auto"></video>
+        <canvas id="capcanvas"></canvas>
+        <div id="badge" class="badge"></div>
+        <div id="stage-msg" class="stage-msg"></div>
+      </div>
+      <div class="transport">
+        <button id="play" class="round" type="button" aria-label="Play">▶</button>
+        <span id="time" class="mono">0:00 / 0:00</span>
+        <div class="tabs" id="tabs">
+          <button data-v="edit" class="on" type="button">The edit</button>
+          <button data-v="final" type="button" disabled>Finished video</button>
+        </div>
+      </div>
+    </section>
+
+    <aside id="plan" aria-label="Edit plan">
+      <div class="panel-head"><span id="plan-title">EDIT PLAN</span></div>
+      <div id="steps" class="steps"></div>
+      <div id="checks" class="checks hidden"></div>
+      <div id="result" class="result hidden"></div>
+      <div class="options" id="options"></div>
+      <div class="ai" id="ai"></div>
+    </aside>
+  </main>
+
+  <section id="timeline" aria-label="Timeline">
+    <div class="tl-bar">
+      <span class="dim" id="tl-info"></span>
+      <div class="tl-tools">
+        <button id="tl-replay" class="ghost small" type="button" title="Watch the edit being made again, from the start. Nothing is changed.">Replay the edit</button>
+        <button id="tl-cuts" class="ghost small" type="button" title="See what was cut. Click a cut to bring it back.">Show cuts</button>
+        <button id="tl-out" class="ghost small" type="button" aria-label="Zoom out">−</button>
+        <button id="tl-fit" class="ghost small" type="button">Fit</button>
+        <button id="tl-in" class="ghost small" type="button" aria-label="Zoom in">+</button>
+      </div>
+    </div>
+    <canvas id="tl"></canvas>
+  </section>
+
+  <input id="look-input" type="file" accept=".cube" hidden>
+  <input id="sound-input" type="file" accept="audio/*,.mp3,.wav,.m4a,.aac,.aif,.aiff,.flac,.ogg" hidden>
+  <canvas id="swarm" aria-hidden="true"></canvas>
+</div>
+<div id="feedback" class="sheet hidden" role="dialog" aria-modal="true" aria-labelledby="fb-title">
+  <div class="sheet-box">
+    <h2 id="fb-title">Help make Edith edit better</h2>
+    <p>Edith edit is shaped by the people who use it. Tell us what broke, what confused you, or what you wish it did.</p>
+    <a id="fb-form" class="sheet-row" target="_blank" rel="noopener noreferrer"><b>Send feedback</b><span>A short form. Two minutes. Your email is optional.</span></a>
+    <a id="fb-community" class="sheet-row hidden" target="_blank" rel="noopener noreferrer"><b>See what others asked for</b><span>Read other people's ideas, add yours, and vote on what gets built next.</span></a>
+    <p class="sheet-note">These open in your browser. Nothing from your videos or projects is sent.</p>
+    <button id="fb-close" class="ghost small" type="button">Close</button>
+  </div>
+</div>
+<div id="toast" class="toast hidden" role="status"></div>
+
+<script src="captions-draw.js"></script>
+<script src="timeline.js"></script>
+<script src="swarm.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

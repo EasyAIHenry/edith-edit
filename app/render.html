@@ -1,0 +1,18 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Edith edit caption renderer</title>
+<!-- Loaded by a hidden browser during export. It draws caption frames with the same routine the preview uses. -->
+<script src="captions-draw.js"></script>
+<script>
+  window.__edith = {
+    caps: [], style: null, W: 1080, H: 1920,
+    async setup(caps, styleKey, custom, W, H) {
+      this.caps = caps; this.W = W; this.H = H; this.style = EdithCaptions.styleOf(styleKey, custom);
+      if (document.fonts && document.fonts.ready) { try { await document.fonts.load(`${this.style.weight} 40px ${this.style.font}`); await document.fonts.ready; } catch (e) {} }
+      return EdithCaptions.band(this.style, H);
+    },
+    plan(total) { return EdithCaptions.plan(this.caps, total, this.style); },
+    render(states) { return EdithCaptions.renderStates(this.caps, states, this.W, this.H, this.style); },
+  };
+  window.__ready = true;
+</script>

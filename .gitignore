@@ -1,0 +1,9 @@
+node_modules/
+.DS_Store
+work/
+wip/
+*.log
+*.part
+*.part.*
+# working notes with the author's own paths and test details: kept on his machine, not published
+docs/NOTES.md

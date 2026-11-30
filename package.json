@@ -1,0 +1,16 @@
+{
+  "name": "edith-edit",
+  "version": "0.2.0",
+  "description": "Drop your raw takes in, watch them get edited, change anything after. Runs on your own Mac.",
+  "type": "module",
+  "scripts": {
+    "start": "node server/index.mjs",
+    "test": "node --test test/"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "license": "FSL-1.1-MIT",
+  "author": "Henry Chua (Zero Context)",
+  "repository": "github:EasyAIHenry/edith-edit"
+}
