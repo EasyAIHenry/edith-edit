@@ -106,9 +106,22 @@ The timeline works the way you know from other editors. The red line is where yo
 | Drag a grip | Trim that edge: pull it in to cut into the part, pull it out to open the part up again (3 seconds at most, never into another kept line). |
 | "Split", or press S | Cut the part under the red line in two, on that frame. Each half can then be moved, trimmed or deleted. |
 | "Delete", or press Delete | Take the selected part out of the edit. Its line is struck out in the transcript; click it there to bring it back. |
+| Click a part, then the speed menu | Make that part play slower or faster, 0.5× to 2×. The voice keeps its pitch. |
+| Double-click a caption | Change its words: type, press Enter. Only the words on screen change, never the voice. If the same word is wrong in other captions too, one click changes them all. "Back to what was heard" undoes it. |
+| Click a caption, press Delete | Remove that one caption. The picture and the voice stay. "Show deleted captions" brings them all back. |
+| Click the voice under a part, press Delete | Switch the voice off for that part. The picture stays. Press Delete again to switch it back on. |
 | "Undo", or Cmd+Z | Step back one change, as many times as you need. |
+| "Tools guide" | A one-page list of every tool and where it is. It opens by itself the first time. |
+
+To change only the picture and keep the voice, use b-roll (below). To change only half a part, split it first.
 
 Nothing touches your footage: every one of these is a choice saved in the project, and the export follows it. A caption is kept for a word when the middle of the word is still in the edit.
+
+## Caption fonts
+
+"Caption font", in the panel on the right, has a library of 18 fonts that come with every Mac (Helvetica Neue, Avenir Next, Futura, San Francisco, DIN Condensed, Impact, Arial Black, Georgia, Didot, Menlo, Marker Felt and more). Because they are on the Mac already, the export always shows the same letters as the preview.
+
+Want a font that is not in the list? Install it on the Mac (Font Book), connect your own Claude or ChatGPT (below), and ask for it by name: "set the captions in Bebas Neue". The menu then shows it as "(added)", and tells you if the font is not installed.
 
 ## B-roll
 
@@ -181,7 +194,7 @@ There are two ways, and both use the AI plan you already pay for, inside that co
 | `get_transcript` | Every phrase with its number, whether it is in or cut, why, the pause before it, and what the app was unsure about |
 | `get_status` | Length of the edit, whether a job is running, the last export and its checks |
 | `set_lines` | Cut or keep phrases by number |
-| `set_look` | Pace, captions on or off, caption look, punch in, colour, Careful or Bold, caption spelling |
+| `set_look` | Pace, captions on or off, caption look, caption font (any font installed on the Mac), punch in, colour, Careful or Bold, caption spelling |
 | `move_phrases` | Changes the order the edit plays in: moves phrases to just before another one or to the end, or puts everything back as filmed |
 | `undo_last_change` | Puts the last change back (there is also an "Undo last change" button in the panel) |
 | `export_video` | Starts an export |
@@ -196,7 +209,7 @@ How it works: the app opens a private door, a socket file in `~/.edith-edit` tha
 
 - Sound in the preview. Music, effects and the cleaned voice are heard in the finished video; the preview plays your voice as recorded.
 - Echo removal. The clean-up turns steady room noise down; it does not take the room's echo out of your voice.
-- Titles, text on screen, stickers, transitions, speed changes, covers. The sound of a b-roll clip.
+- Cropping or reframing the picture, titles, text on screen, stickers, transitions, covers. The sound of a b-roll clip. Font files inside the app (the library is the fonts every Mac has; anything else is installed on the Mac and set through your AI).
 - A clip with no speech as a part of its own ("Add footage" needs someone talking; use "Add b-roll" to lay it over your voice).
 - Taking an added clip out again: cut its lines instead. Moving parts by touch on a phone or tablet: use a mouse or trackpad.
 - Framing by face. It fills 9:16 from the centre, leaning to the top.

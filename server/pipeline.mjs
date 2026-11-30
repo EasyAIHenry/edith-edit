@@ -11,7 +11,7 @@ import * as Snd from "./sound.mjs";
 import { renderCaptionFrames, findBrowser } from "./capframes.mjs";
 import { findLook, lookFilter, measureFrames, lookStats, findGrade, liftFilter } from "./look.mjs";
 import { listLooks, hasLook, lookPart, matchLook, makerName } from "./looks.mjs";
-import { P, saveProject, readDecisions, writeDecisions, snapshotDecisions, cleanDecisions, DEFAULTS, exportShape, VIDEO_EXT } from "./project.mjs";
+import { P, saveProject, readDecisions, writeDecisions, snapshotDecisions, cleanDecisions, DEFAULTS, exportShape, VIDEO_EXT, tidyCaption, MAX_CAPTION } from "./project.mjs";
 import { run, readJson, writeJson, writeText, exists, safeName } from "./util.mjs";
 
 const STEPS = [
@@ -39,7 +39,7 @@ export class Session extends EventEmitter {
     this.s = {
       steps: STEPS.map(([id, label]) => ({ id, label, status: "wait", detail: "" })),
       total: project.total || 0, fps: project.fps || null, sources: project.sources || [],
-      peaks: null, speech: [], heard: [], atoms: [], words: [], lines: [], edit: null, captions: [], stats: null, sound: null, broll: [],
+      peaks: null, speech: [], heard: [], atoms: [], words: [], lines: [], edit: null, captions: [], stats: null, sound: null, broll: [], capWords: [], capsHidden: 0, capHeard: [],
       proxy: { ready: false, p: 0 }, filmstrip: null, export: { status: "none", p: 0 }, error: null, relistened: 0, model: null,
     };
     const pm = readJson(P(project.dir, "previews", "proxy.json"), {});
@@ -491,8 +491,13 @@ export class Session extends EventEmitter {
     const d = readDecisions(this.project), o = this.options(), fps = this.project.fps, fpsNum = fps[0] / fps[1];
     const { atoms, words } = this.derive(d);
     const bounds = this.bounds();
-    const edit = A.buildEdit(atoms, words, { fps: fpsNum, total: this.project.total, pacing: o.pacing, punchIn: o.punchIn, decisions: d.lines, bounds, order: d.order, splits: d.splits, trim: d.trim });
-    const captions = o.captions === false ? [] : A.buildCaptions(atoms, words, edit, { decisions: d.lines, wordFixes: d.wordFixes, script: o.script });
+    const edit = A.buildEdit(atoms, words, { fps: fpsNum, total: this.project.total, pacing: o.pacing, punchIn: o.punchIn, decisions: d.lines, bounds, order: d.order, splits: d.splits, trim: d.trim, speed: d.speed, mute: d.mute });
+    const captions = o.captions === false ? [] : A.buildCaptions(atoms, words, edit, { decisions: d.lines, wordFixes: d.wordFixes, script: o.script, hide: d.noCaption, text: d.captionText });
+    // which heard words each caption holds (so the window can delete one), and how many captions the user has deleted
+    this.s.capWords = captions.map((c) => c.wi || []); this.s.capsHidden = (d.noCaption || []).length;
+    // where words can be typed in each caption, and (for a caption whose words were changed) what was heard there
+    this.capSlots = captions.map((c) => c.slots || []);
+    this.s.capHeard = this.capSlots.map((sl) => (sl.some((x) => x.typed) ? sl.map((x) => x.base).join(" ") : null));
     const stats = A.summarise(atoms, edit, d.lines);
     const byKind = {};
     for (const c of edit.cuts) byKind[c.kind] = (byKind[c.kind] || 0) + (c.t1 - c.t0);
@@ -511,7 +516,7 @@ export class Session extends EventEmitter {
     if (this.s.export.status === "done" && this.s.export.editHash !== this.editHash()) this.s.export.status = "stale";
     this.syncProxy(); this.syncBrollPreviews();
     if (announce) {
-      this.send("edit", { edit, captions, stats, sound: this.s.sound, decisions: d, export: this.s.export, atoms, lines: this.s.lines, broll: this.s.broll });
+      this.send("edit", { edit, captions, stats, sound: this.s.sound, decisions: d, export: this.s.export, atoms, lines: this.s.lines, broll: this.s.broll, capWords: this.s.capWords, capsHidden: this.s.capsHidden, capHeard: this.s.capHeard });
       this.describeSteps(true);
     }
   }
@@ -536,9 +541,10 @@ export class Session extends EventEmitter {
   /** A change from the window (or from an AI assistant that edited decisions.json). */
   decide(patch) {
     const d = readDecisions(this.project), before = JSON.stringify(d);
+    let again = null;
     const fpsNum = this.project.fps ? this.project.fps[0] / this.project.fps[1] : 25;
     // the edit these choices would give (used to keep a trim honest and to see whether a split does anything)
-    const tryEdit = (atoms = this.s.atoms, words = this.s.words) => { const o = { ...DEFAULTS, ...this.project.options, ...d.options }; return A.buildEdit(atoms, words, { fps: fpsNum, total: this.project.total, pacing: o.pacing, punchIn: o.punchIn, decisions: d.lines, bounds: this.bounds(), order: d.order, splits: d.splits, trim: d.trim }); };
+    const tryEdit = (atoms = this.s.atoms, words = this.s.words) => { const o = { ...DEFAULTS, ...this.project.options, ...d.options }; return A.buildEdit(atoms, words, { fps: fpsNum, total: this.project.total, pacing: o.pacing, punchIn: o.punchIn, decisions: d.lines, bounds: this.bounds(), order: d.order, splits: d.splits, trim: d.trim, speed: d.speed, mute: d.mute }); };
     for (const [k, v] of Object.entries(patch.lines || {})) { if (v === "cut" || v === "keep") d.lines[k] = v; else delete d.lines[k]; }
     if (patch.options) Object.assign(d.options, patch.options);
     if (patch.wordFixes) for (const [k, v] of Object.entries(patch.wordFixes)) { if (v) d.wordFixes[A.norm(k)] = String(v).slice(0, 60); else delete d.wordFixes[A.norm(k)]; }
@@ -559,6 +565,39 @@ export class Session extends EventEmitter {
       if (this.s.atoms.length) { const did = (tryEdit().trimApplied || {})[id]; if (did) d.trim[id] = [d.trim[id][0] ? did[0] : 0, d.trim[id][1] ? did[1] : 0]; }
     }
     if (patch.trim === null) delete d.trim;
+    // speed: { atoms: [ids], value } (1 = as filmed). mute: { atoms: [ids], on } (the voice of those phrases off or on).
+    const ids = (x) => (x && Array.isArray(x.atoms) && x.atoms.length && x.atoms.length <= n && x.atoms.every(isId) ? x.atoms : null);
+    if (patch.speed && sec(patch.speed.value) && (patch.speed.value < 0.5 || patch.speed.value > 2)) return { ok: false, error: "A part can play from half speed (0.5) to double speed (2)." };
+    if (patch.speed && ids(patch.speed) && sec(patch.speed.value)) { d.speed = d.speed || {}; const v = A.cleanSpeed(patch.speed.value); for (const id of patch.speed.atoms) { if (v === 1) delete d.speed[id]; else d.speed[id] = v; } }
+    if (patch.mute && ids(patch.mute) && typeof patch.mute.on === "boolean") { d.mute = d.mute || {}; for (const id of patch.mute.atoms) { if (patch.mute.on) d.mute[id] = true; else delete d.mute[id]; } }
+    // noCaption: { add: [word numbers] } deletes those words' captions, null shows every caption again
+    if (patch.noCaption === null) delete d.noCaption;
+    else if (patch.noCaption && Array.isArray(patch.noCaption.add) && patch.noCaption.add.length <= 400 && patch.noCaption.add.every((w) => Number.isInteger(w) && w >= 0 && w < this.s.words.length)) d.noCaption = [...(d.noCaption || []), ...patch.noCaption.add];
+    // captionText: { word, text }: new words for the caption that holds that heard word (text null = as heard again)
+    if (patch.captionText && Number.isInteger(patch.captionText.word)) {
+      const slots = (this.capSlots || []).find((c) => c.some((x) => x.wi === patch.captionText.word));
+      if (!slots) return { ok: false, error: "That caption is not there any more. Click it again." };
+      const now = { ...(d.captionText || {}) };
+      if (patch.captionText.text == null) for (const x of slots) delete now[x.wi];
+      else if (typeof patch.captionText.text !== "string") return { ok: false, error: "Caption words are text." };
+      else {
+        const text = tidyCaption(patch.captionText.text);
+        if (text.length > MAX_CAPTION) return { ok: false, error: `That is too long for one caption. Keep it to ${MAX_CAPTION} characters.` };
+        if (!text) d.noCaption = [...(d.noCaption || []), ...slots.map((x) => x.wi)];       // every word taken out: the caption is deleted
+        else {
+          const changed = [];
+          A.spreadWords(slots.map((x) => x.base), text.split(" ")).forEach((ws, k) => { const t = ws.join(" "); if (t === slots[k].base) delete now[slots[k].wi]; else { now[slots[k].wi] = t; changed.push([slots[k], t]); } });
+          // one word swapped for one word, and the same heard word is in other captions too: the window offers to change them all
+          if (changed.length === 1) {
+            const [slot, t] = changed[0], to = t.replace(/^[^\p{L}\p{N}']+|[^\p{L}\p{N}']+$/gu, "");
+            const others = (this.capSlots || []).filter((c) => c !== slots && c.some((x) => x.key === slot.key && !x.typed)).length;     // other captions, not other words
+            if (slot.key && others && /^[\p{L}\p{N}']{1,60}$/u.test(to) && A.norm(to) !== A.norm(slot.base)) again = { key: slot.key, word: slot.base, to, count: others };
+          }
+        }
+      }
+      d.captionText = now;
+    }
+    if (patch.captionText === null) delete d.captionText;
     // b-roll: { add: { file, at, dur?, from? } } | { set: { id, at?, dur?, from? } } | { remove: id }
     if (patch.broll && typeof patch.broll === "object") {
       let list = (d.broll || []).map((x) => ({ ...x })); const b = patch.broll;
@@ -578,8 +617,8 @@ export class Session extends EventEmitter {
       if (t == null) return { ok: false, error: "There is nothing to split there: the red line is in the quiet before or after the words of that part. Drag the part's edge to trim it instead." };
       if (cur.some((x) => Math.abs(x - t) < 0.08)) return { ok: false, error: "That part is already split there." };
       const next = A.cleanSplits([...cur, t]), now = A.applySplits(this.base.atoms, this.base.words, next);
-      const re = A.renumberChoices(this.s.atoms, now.atoms, { lines: d.lines, order: d.order, trim: d.trim });
-      d.lines = re.lines; d.trim = re.trim; d.splits = next;
+      const re = A.renumberChoices(this.s.atoms, now.atoms, { lines: d.lines, order: d.order, trim: d.trim, speed: d.speed, mute: d.mute });
+      d.lines = re.lines; d.trim = re.trim; d.speed = re.speed; d.mute = re.mute; d.splits = next;
       if (re.order) d.order = re.order; else delete d.order;
       if (tryEdit(now.atoms, now.words).segments.length <= was.segments.length) return { ok: false, error: "A split there would change nothing." };
     }
@@ -590,7 +629,7 @@ export class Session extends EventEmitter {
     writeDecisions(this.project, clean);
     this.rebuild(true);
     if (patch.options && ("colour" in patch.options || "look" in patch.options)) this.regrade();
-    return { ok: true };
+    return again ? { ok: true, again } : { ok: true };
   }
   /** Step back one change: the choices as they were just before the last decide(). False when there is nothing to go back to. */
   undo() {
@@ -621,9 +660,15 @@ export class Session extends EventEmitter {
     const sources = this.placed(), out = [], o = this.options();
     const colour = new Map(sources.map((src) => [src, this.colourFor(src, o)]));
     for (const seg of this.s.edit.segments) {
+      const first = out.length;
       for (const src of sources) {
         const a = Math.max(seg.f0, src.offset), b = Math.min(seg.f1, src.offset + src.frames);
-        if (b - a >= 1) out.push({ path: src.path, hasAudio: src.hasAudio, local0: a - src.offset, local1: b - src.offset, zoom: seg.zoom, colour: colour.get(src) });
+        if (b - a >= 1) out.push({ path: src.path, hasAudio: src.hasAudio, local0: a - src.offset, local1: b - src.offset, zoom: seg.zoom, colour: colour.get(src), ...(seg.speed ? { speed: seg.speed } : {}), ...(seg.mute ? { mute: true } : {}) });
+      }
+      // a faster or slower part that runs over the join of two clips is rendered in pieces: together they take exactly the frames the edit planned
+      if (seg.speed && out.length - first > 1) {
+        let left = A.segFrames(seg);
+        for (let k = first; k < out.length; k++) { const n = k === out.length - 1 ? Math.max(1, left) : Math.max(1, Math.min(left - (out.length - 1 - k), Math.round((out[k].local1 - out[k].local0) / seg.speed))); out[k].out = n; left -= n; }
       }
     }
     return out;
@@ -755,7 +800,8 @@ export class Session extends EventEmitter {
     const limit = (A.PACING[this.options().pacing] ?? A.PACING.tight).keepPause + 0.1;
     // a part the user opened up by hand holds more pause on purpose: that much is allowed, and said
     const tr = Object.values(snap.trim || {}), opened = Math.max(0, ...tr.map((v) => -v[0])) + Math.max(0, ...tr.map((v) => -v[1]));
-    list.push({ id: "pauses", label: "No dead air left", ok: gap <= limit + opened, detail: `longest pause ${gap.toFixed(2)} s${opened > 0 && gap > limit ? " (you opened a part up by hand)" : ""}` });
+    const slowest = Math.min(1, ...edit.segments.map((sg) => sg.speed || 1));
+    list.push({ id: "pauses", label: "No dead air left", ok: gap <= limit / slowest + opened, detail: `longest pause ${gap.toFixed(2)} s${opened > 0 && gap > limit ? " (you opened a part up by hand)" : ""}` });
     // the same line still in the cut twice is the fault people notice first: count them, never call that "passed"
     const twice = A.repeatsLeft(this.s.atoms, this.s.words, d.lines);
     list.push({ id: "repeats", label: "No line left in twice", ok: twice.length === 0, detail: twice.length ? `${twice.length} line${twice.length > 1 ? "s are" : " is"} still said twice (first at ${A.fmt(twice[0].t0)}). Look for "check" in the transcript.` : "every kept line is said once" });
@@ -768,9 +814,11 @@ export class Session extends EventEmitter {
       const heard = A.tokensToWords(r.tokens).map((w) => A.key(w.w)).filter(Boolean);
       // edges made by hand can run through a word: the plan holds the words whose middle is in the edit
       const cutByHand = edit.trimmed || edit.split, said = (wi) => !cutByHand || A.wordInEdit(edit, this.s.words[wi]);
-      const plan = (edit.reordered ? play.map((x) => x.a) : this.s.atoms.filter((a) => A.isKept(a, d.lines))).flatMap((a) => a.words.filter(said).map((wi) => A.key(this.s.words[wi].w))).filter(Boolean);
-      const same = lcsLen(plan, heard), share = plan.length ? same / plan.length : 0;
-      list.push({ id: "readback", label: "Every word is whole", ok: share >= 0.92, detail: `${Math.round(share * 100)}% of ${plan.length} words heard back in the finished cut` });
+      // a part with its voice off says nothing, and one that plays faster or slower is not read back (speech-to-text is not sure of it)
+      const changed = new Set(edit.segments.filter((sg) => sg.mute || sg.speed).flatMap((sg) => sg.atoms));
+      const plan = (edit.reordered ? play.map((x) => x.a) : this.s.atoms.filter((a) => A.isKept(a, d.lines))).filter((a) => !changed.has(a.id)).flatMap((a) => a.words.filter(said).map((wi) => A.key(this.s.words[wi].w))).filter(Boolean);
+      const same = lcsLen(plan, heard), share = plan.length ? same / plan.length : changed.size ? 1 : 0;
+      list.push({ id: "readback", label: "Every word is whole", ok: share >= 0.92, detail: `${Math.round(share * 100)}% of ${plan.length} words heard back in the finished cut${changed.size ? " (parts with a changed speed or the voice off are not read back)" : ""}` });
       for (const f of [wav, P(this.project.dir, "audio", "readback.json")]) fs.rmSync(f, { force: true });
     } catch (e) { list.push({ id: "readback", label: "Every word is whole", ok: false, detail: "could not read the cut back: " + e.message }); }
     if (snap.captions.length) list.push({ id: "captions", label: "Captions burned in", ok: !!cap, detail: cap ? `${snap.captions.length} captions, ${cap.pictures} drawings` : (notes[0] || "not burned in") });
@@ -800,7 +848,7 @@ export class Session extends EventEmitter {
     for (let i = 0; i < 6; i++) {
       const t = (info.duration * (i + 0.5)) / 6;
       let left = t * fpsNum, raw = null;
-      for (const sg of this.s.edit.segments) { if (left < sg.f1 - sg.f0) { raw = sg.f0 + left; break; } left -= sg.f1 - sg.f0; }
+      for (const sg of this.s.edit.segments) { const n = A.segFrames(sg); if (left < n) { raw = sg.f0 + left * (sg.speed || 1); break; } left -= n; }
       const src = raw == null ? null : this.project.sources.find((s) => raw >= s.offset && raw < s.offset + s.frames);
       if (src && this.colourFor(src, o)) at.set(src, [...(at.get(src) || []), { cut: t, film: (raw - src.offset) / fpsNum }]);
     }

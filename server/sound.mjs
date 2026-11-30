@@ -291,7 +291,7 @@ export function soundLevel({ l, r }) {
 export function sfxCues(segments, fps, { minGapSeconds = 2.5, minGapFrames = 10, lead = 0.5, tail = 0.5 } = {}) {
   const rate = Array.isArray(fps) ? fps[0] / fps[1] : Number(fps);
   if (!(rate > 0) || !Array.isArray(segments)) return [];
-  const len = (s) => Math.max(0, (s.f1 ?? s.local1 ?? 0) - (s.f0 ?? s.local0 ?? 0));
+  const len = (s) => { const n = Math.max(0, (s.f1 ?? s.local1 ?? 0) - (s.f0 ?? s.local0 ?? 0)); return s.speed && s.speed !== 1 ? Math.max(1, Math.round(n / s.speed)) : n; };
   const total = segments.reduce((n, s) => n + len(s), 0);
   const cues = []; let frame = 0, prev = null, last = -Infinity;
   for (const s of segments) {

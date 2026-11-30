@@ -139,13 +139,19 @@
   <section id="timeline" aria-label="Timeline">
     <div class="tl-bar">
       <div class="tl-tools">
+        <button id="tl-guide" class="ghost small guide" type="button" title="What every tool does and where it is.">Tools guide</button>
         <button id="tl-split" class="ghost small" type="button" title="Split the part under the red line in two. Shortcut: S">Split</button>
         <button id="tl-del" class="ghost small" type="button" title="Take the selected part out of the edit, or remove the selected b-roll shot. Shortcut: Delete" disabled>Delete</button>
+        <button id="tl-words" class="ghost small" type="button" title="Change the words of the selected caption. Click a caption first, or just double-click it. Shortcut: Enter" disabled>Edit words</button>
+        <select id="tl-speed" class="tl-select" title="How fast the selected part plays. Click a part first." aria-label="Speed of the selected part" disabled>
+          <option value="0.5">0.5× slow</option><option value="0.75">0.75×</option><option value="1" selected>1× speed</option><option value="1.25">1.25×</option><option value="1.5">1.5×</option><option value="2">2× fast</option>
+        </select>
         <button id="tl-undo" class="ghost small" type="button" title="Step back one change: a cut, a split, a trim, a move or a setting. Shortcut: Cmd+Z">Undo</button>
         <span class="tl-sep"></span>
         <button id="tl-add" class="ghost small" type="button" title="Add another take to this video. It is listened to, cut like the rest, and put at the end, where you can drag it into place.">Add footage</button>
         <button id="tl-broll" class="ghost small" type="button" title="Lay a clip over your voice (b-roll). It starts at the red line; drag it and its edges on the B1 row.">Add b-roll</button>
         <button id="tl-order" class="ghost small hidden" type="button" title="Put every part back in the order it was filmed.">Back to filmed order</button>
+        <button id="tl-caps" class="ghost small hidden" type="button" title="Captions you deleted. Click to show every caption again."></button>
         <button id="tl-hidden" class="ghost small hidden" type="button" title="B-roll whose moment was cut out of the edit. It comes back if you bring that moment back. Click to remove it for good."></button>
       </div>
       <span class="dim" id="tl-info"></span>
@@ -177,6 +183,59 @@
     </div>
     <p class="sheet-note">The app window works while Edith edit is running. Start it by typing edith-edit in Terminal. Windows and iPhone are not supported yet.</p>
     <button id="in-close" class="ghost small" type="button">Close</button>
+  </div>
+</div>
+<div id="cap-edit" class="cap-edit hidden" role="dialog" aria-label="Change the words of this caption">
+  <div class="ce-row">
+    <input id="ce-text" type="text" maxlength="60" autocomplete="off" autocapitalize="off" spellcheck="true" aria-label="The words this caption shows">
+    <button id="ce-save" class="small" type="button">Save</button>
+    <button id="ce-cancel" class="ghost small" type="button">Cancel</button>
+  </div>
+  <div class="ce-row">
+    <span id="ce-note" class="dim"></span>
+    <button id="ce-heard" class="ghost small hidden" type="button" title="Put back the words that were heard.">Back to what was heard</button>
+  </div>
+</div>
+<div id="guide" class="sheet hidden" role="dialog" aria-modal="true" aria-labelledby="gd-title">
+  <div class="sheet-box wide">
+    <h2 id="gd-title">The tools, and where they are</h2>
+    <p>Everything happens on the timeline at the bottom. The red line is where you are. Click something to select it, then use the buttons above the timeline or the keys.</p>
+    <div class="guide-grid">
+      <div><b>The picture</b><span>V1 row</span></div>
+      <ul>
+        <li><b>Move a part:</b> drag it left or right.</li>
+        <li><b>Trim:</b> click a part, then drag the white grip on its edge.</li>
+        <li><b>Split:</b> put the red line where you want the cut, press <kbd>S</kbd> or Split.</li>
+        <li><b>Delete a part:</b> click it, press <kbd>Delete</kbd>. Picture, voice and captions of that part all go.</li>
+        <li><b>Speed:</b> click a part, pick a speed in the menu next to Delete (0.5× to 2×).</li>
+      </ul>
+      <div><b>Captions</b><span>C1 row</span></div>
+      <ul>
+        <li><b>Change the words:</b> double-click a caption and type. <kbd>Enter</kbd> saves. Only the words on screen change, never the voice.</li>
+        <li><b>Delete one caption:</b> click it, press <kbd>Delete</kbd>. The picture and the voice stay.</li>
+        <li><b>Change the look or switch all captions off:</b> Captions, in the panel on the right.</li>
+      </ul>
+      <div><b>The voice</b><span>A1 row</span></div>
+      <ul>
+        <li><b>Voice off for one part:</b> click the voice under that part, press <kbd>Delete</kbd>. The picture stays. Do it again to switch it back on.</li>
+        <li><b>Only half a part:</b> split the part first, then switch off the voice of one half.</li>
+      </ul>
+      <div><b>B-roll</b><span>B1 row</span></div>
+      <ul>
+        <li><b>Change the picture, keep the voice:</b> Add b-roll. It starts at the red line.</li>
+        <li><b>Move or resize a shot:</b> drag it, or drag its edges. <kbd>Delete</kbd> removes it.</li>
+      </ul>
+      <div><b>Sound</b><span>S1 row</span></div>
+      <ul><li><b>Music, sound effects, voice clean-up:</b> SOUND, in the panel on the right.</li></ul>
+      <div><b>Everything</b><span></span></div>
+      <ul>
+        <li><b>Undo:</b> <kbd>Cmd</kbd>+<kbd>Z</kbd>, as many steps as you need. <b>Play:</b> <kbd>Space</kbd>.</li>
+        <li><b>More footage:</b> Add footage. <b>See what was cut:</b> Show cuts. <b>Zoom the timeline:</b> − and +.</li>
+        <li><b>Size, frame rate, quality:</b> EXPORT, in the panel on the right.</li>
+      </ul>
+    </div>
+    <p class="sheet-note">Not in Edith edit yet: cropping or reframing the picture, text and stickers, transitions.</p>
+    <button id="gd-close" class="ghost small" type="button">Got it</button>
   </div>
 </div>
 <div id="feedback" class="sheet hidden" role="dialog" aria-modal="true" aria-labelledby="fb-title">

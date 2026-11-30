@@ -140,11 +140,15 @@ function segmentInputs(segments, fpsNum) {
   }
   return args;
 }
+/** Frames and seconds a piece takes in the finished cut (its footage, faster or slower when a speed was set). */
+const outFrames = (s) => { const n = s.local1 - s.local0; return Number.isInteger(s.out) && s.out > 0 ? s.out : s.speed && s.speed !== 1 ? Math.max(1, Math.round(n / s.speed)) : n; };
 function audioChain(segments, fpsNum) {
   return segments.map((s, i) => {
-    const d = (s.local1 - s.local0) / fpsNum, fade = Math.min(0.008, d / 4);
-    const src = s.hasAudio ? `[${i}:a:0]aresample=48000,aformat=channel_layouts=stereo` : `anullsrc=r=48000:cl=stereo`;
-    return `${src},apad,atrim=end=${d.toFixed(6)},asetpts=PTS-STARTPTS,afade=t=in:d=${fade.toFixed(4)},afade=t=out:st=${(d - fade).toFixed(4)}:d=${fade.toFixed(4)}[a${i}]`;
+    const raw = (s.local1 - s.local0) / fpsNum, d = outFrames(s) / fpsNum, fade = Math.min(0.008, d / 4), fast = s.speed && s.speed !== 1;
+    const src = s.hasAudio && !s.mute ? `[${i}:a:0]aresample=48000,aformat=channel_layouts=stereo` : `anullsrc=r=48000:cl=stereo`;
+    // a speed change keeps the pitch of the voice (atempo), then the piece is cut to the exact length the picture has
+    const tempo = fast ? `,atempo=${s.speed},apad,atrim=end=${d.toFixed(6)},asetpts=PTS-STARTPTS` : "";
+    return `${src},apad,atrim=end=${raw.toFixed(6)},asetpts=PTS-STARTPTS${tempo},afade=t=in:d=${fade.toFixed(4)},afade=t=out:st=${(d - fade).toFixed(4)}:d=${fade.toFixed(4)}[a${i}]`;
   });
 }
 
@@ -178,7 +182,7 @@ const mixOpts = (sound = {}, loud, target, editSeconds) => ({ ...voiceOpts(sound
  * the music sits under the voice. Returns { lufs, truePeak, voiceRms, musicRms } (music fields null without music).
  */
 export async function soundAudit({ segments, fps, sound = {}, loud, target = -14, dir }) {
-  const fpsNum = fps[0] / fps[1], total = segments.reduce((n, x) => n + (x.local1 - x.local0), 0) / fpsNum;
+  const fpsNum = fps[0] / fps[1], total = segments.reduce((n, x) => n + outFrames(x), 0) / fpsNum;
   const extra = soundInputs(sound, segments.length);
   const graph = [joinedVoice(segments, fpsNum), ...extra.pre, S.mixGraph({ ...mixOpts(sound, loud, target, total), stems: true, labels: { voice: "ac" } })].join(";");
   const f = (name) => path.join(dir, `audit-${name}.part.wav`), parts = ["voice", ...(sound.music ? ["music"] : []), ...(sound.sfxFile ? ["sfx"] : [])];
@@ -248,7 +252,7 @@ function ffmpegMany(args, opts) {
  */
 export async function renderCut({ segments, fps, out, width = 1080, height = 1920, captions, loud, target = -14, onProgress, onChild, encoder = "libx264", sound = {}, outFps = null, crf = 18, megabits = 12, broll = [] }) {
   const fpsNum = fps[0] / fps[1], F = `${fps[0]}/${fps[1]}`;
-  const total = segments.reduce((n, s) => n + (s.local1 - s.local0), 0) / fpsNum;
+  const total = segments.reduce((n, s) => n + outFrames(s), 0) / fpsNum;
   const args = ["-nostdin", "-v", "error", "-progress", "pipe:1", "-y", ...segmentInputs(segments, fpsNum)];
   const capIndex = segments.length;
   if (captions) args.push("-framerate", F, "-i", captions.pattern);
@@ -259,7 +263,12 @@ export async function renderCut({ segments, fps, out, width = 1080, height = 192
   const video = segments.map((s, i) => {
     const n = s.local1 - s.local0, z = s.zoom || 1;
     const punch = z > 1.001 ? `,crop=iw/${z}:ih/${z}:(iw-iw/${z})/2:(ih-ih/${z})*0.38` : "";
-    return `[${i}:v:0]fps=${F},tpad=stop_mode=clone:stop=4,trim=end_frame=${n},setpts=PTS-STARTPTS${punch},${fitted(s, width, height)},format=yuv420p[v${i}]`;
+    // a speed change: the frames are spread over the new length, then counted out again at the edit's frame rate
+    // Faster: the frames to keep are picked by count (new frame k shows footage frame floor(k x speed)), so the part starts on
+    // its first frame and ends on its last. Slower: the frames are spread over the new length and counted out again.
+    const pick = s.speed > 1 ? `select='lt(ceil(n/${s.speed})*${s.speed},n+1)',setpts=N/(${fps[0]}/${fps[1]})/TB` : `setpts=PTS/${s.speed},fps=${F}`;
+    const pace = s.speed && s.speed !== 1 ? `,${pick},tpad=stop_mode=clone:stop=4,trim=end_frame=${outFrames(s)},setpts=PTS-STARTPTS` : "";
+    return `[${i}:v:0]fps=${F},tpad=stop_mode=clone:stop=4,trim=end_frame=${n},setpts=PTS-STARTPTS${pace}${punch},${fitted(s, width, height)},format=yuv420p[v${i}]`;
   });
   const cat = segments.map((_, i) => `[v${i}][a${i}]`).join("") + `concat=n=${segments.length}:v=1:a=1[vc][ac]`;
   // the sound: voice through its chain and set to the target, music stepped down under it, effects on top, one limiter at the end

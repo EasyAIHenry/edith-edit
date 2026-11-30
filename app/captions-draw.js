@@ -8,6 +8,48 @@
     "one-word": { label: "One word", note: "One big word at a time", font: '"Helvetica Neue", "Inter", "Arial", sans-serif', weight: 900, size: 118, fill: "#ffffff", active: "#ffe14a", stroke: "#0b0c0e", strokeW: 16, upper: true, y: 0.72, pop: [0.8, 0.96, 1.06, 1.0], oneWord: true },
     "boxed":    { label: "Boxed", note: "The spoken word sits on a lime box", font: '"Helvetica Neue", "Inter", "Arial", sans-serif', weight: 800, size: 76, fill: "#ffffff", active: "#0b0c0e", stroke: "#0b0c0e", strokeW: 10, upper: false, y: 0.735, pop: [0.9, 1.0], box: "#c6f432" },
   };
+  // The font library: faces that come with every Mac, so the preview and the export always show the same letters.
+  // weight = the heaviest cut that face really has (a heavier number would only be faked by the browser).
+  const FALLBACK = '"Helvetica Neue", "Arial", sans-serif';
+  const FONTS = [
+    { key: "helvetica", label: "Helvetica Neue", family: "Helvetica Neue", weight: 800 },
+    { key: "avenir", label: "Avenir Next", family: "Avenir Next", weight: 800 },
+    { key: "futura", label: "Futura", family: "Futura", weight: 700 },
+    { key: "sf", label: "San Francisco", family: "system-ui", weight: 800 },
+    { key: "din", label: "DIN Condensed", family: "DIN Condensed", weight: 700 },
+    { key: "impact", label: "Impact", family: "Impact", weight: 400 },
+    { key: "arial-black", label: "Arial Black", family: "Arial Black", weight: 900 },
+    { key: "arial-rounded", label: "Arial Rounded", family: "Arial Rounded MT Bold", weight: 400 },
+    { key: "gill", label: "Gill Sans", family: "Gill Sans", weight: 700 },
+    { key: "verdana", label: "Verdana", family: "Verdana", weight: 700 },
+    { key: "georgia", label: "Georgia (serif)", family: "Georgia", weight: 700 },
+    { key: "didot", label: "Didot (serif)", family: "Didot", weight: 700 },
+    { key: "rockwell", label: "Rockwell (slab)", family: "Rockwell", weight: 700 },
+    { key: "typewriter", label: "American Typewriter", family: "American Typewriter", weight: 700 },
+    { key: "menlo", label: "Menlo (code)", family: "Menlo", weight: 700 },
+    { key: "marker", label: "Marker Felt (hand)", family: "Marker Felt", weight: 700 },
+    { key: "chalkboard", label: "Chalkboard (hand)", family: "Chalkboard SE", weight: 700 },
+    { key: "copperplate", label: "Copperplate", family: "Copperplate", weight: 700 },
+  ];
+  const fontStack = (family) => (family === "system-ui" ? `system-ui, ${FALLBACK}` : `"${family}", ${FALLBACK}`);
+  /** The first family named in a font stack (what a person would call the font). */
+  const fontName = (stack) => String(stack || "").split(",")[0].trim().replace(/^["']|["']$/g, "");
+  /** The library font someone means by a name: its family, or the name the menu shows ("San Francisco"). */
+  const fontOfName = (name) => { const n = String(name || "").trim().toLowerCase(); return (n && FONTS.find((f) => f.family.toLowerCase() === n || f.label.replace(/ \(.*$/, "").toLowerCase() === n)) || null; };
+  /**
+   * A caption look with its font changed: family = a font name, or "" for the style's own font again. A library font
+   * brings the weight it really has; a weight that an earlier font choice put there goes with that font; a weight set
+   * on its own is left alone. Returns the new custom look, or null when nothing custom is left.
+   */
+  function withFont(custom, family) {
+    const next = Object.assign({}, custom || {}), was = next.font ? fontOfName(fontName(next.font)) : null;
+    if (was && next.weight === was.weight) delete next.weight;
+    delete next.font;
+    const lib = fontOfName(family), name = String(family || "").trim();
+    if (lib) { next.font = fontStack(lib.family); next.weight = lib.weight; }
+    else if (name) next.font = fontStack(name);
+    return Object.keys(next).length ? next : null;
+  }
   const BAND = 0.26;                                   // the strip of the frame captions may use, as a share of its height
 
   const styleOf = (key, custom) => Object.assign({}, STYLES[key] || STYLES["lime-pop"], custom || {});
@@ -49,6 +91,11 @@
     }
     const widest = () => Math.max(...lines.map(lineW));
     if (widest() > maxW) { size *= Math.max(0.55, maxW / widest()); setFont(); }
+    // still too wide (one or two very long words): two words take a line each and the letters get smaller, so nothing is cut off at the edges
+    if (widest() > maxW * 1.002) {
+      if (lines.length === 1 && words.length === 2) lines = [[words[0]], [words[1]]];
+      if (widest() > maxW) { size *= Math.max(0.45, maxW / widest()); setFont(); }
+    }
     const popStep = Math.min(style.oneWord ? s.wordAge : s.age, style.pop.length - 1);
     const scale = style.pop[popStep] ?? 1;
     const lh = size * 1.16, cy = style.y * H, top = cy - (lines.length * lh) / 2 + lh / 2;
@@ -95,5 +142,5 @@
     return out;
   }
 
-  root.EdithCaptions = { STYLES, styleOf, band, stateAt, keyAt, draw, plan, renderStates };
+  root.EdithCaptions = { STYLES, FONTS, fontStack, fontName, fontOfName, withFont, styleOf, band, stateAt, keyAt, draw, plan, renderStates };
 })(typeof window !== "undefined" ? window : globalThis);

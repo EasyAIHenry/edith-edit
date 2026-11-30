@@ -14,6 +14,8 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { isKept, fmt, keptInPlayOrder } from "./analysis.mjs";
 import { readDecisions, soundAndLook, DEFAULTS } from "./project.mjs";
+import "../app/captions-draw.js";                       // the caption looks and the font library, shared with the window
+const Captions = globalThis.EdithCaptions;
 import { listLooks } from "./looks.mjs";
 
 export const AGENT_DIR = process.env.EDITH_AGENT_DIR || path.join(os.homedir(), ".edith-edit");   // short path: a socket path may be at most 103 bytes
@@ -96,7 +98,7 @@ export function startAgentDoor({ dir = AGENT_DIR, getSession, listProjects, onAc
       onActivity({ client: who, tool: "set_lines", project: s.project.id, summary, ids: [...c, ...k] });
       return { done: summary, now: sizeOf(s), undo: "undo_last_change puts it back." };
     },
-    set_look({ project: id, pacing, retakes, captions, captionStyle, punchIn, colour, look, voiceClean, music, musicLevel, sfx, wordFixes }, who) {
+    set_look({ project: id, pacing, retakes, captions, captionStyle, captionFont, punchIn, colour, look, voiceClean, music, musicLevel, sfx, wordFixes }, who) {
       const s = project(id), options = {}, o0 = { ...DEFAULTS, ...s.project.options, ...readDecisions(s.project).options };
       if (pacing != null) { if (!["tight", "natural"].includes(pacing)) refuse('pacing is "tight" or "natural".'); options.pacing = pacing; }
       if (captionStyle != null) { if (!["lime-pop", "clean", "one-word", "boxed"].includes(captionStyle)) refuse('captionStyle is "lime-pop", "clean", "one-word" or "boxed".'); options.captionStyle = captionStyle; }
@@ -118,11 +120,19 @@ export function startAgentDoor({ dir = AGENT_DIR, getSession, listProjects, onAc
         if (typeof wordFixes !== "object" || Array.isArray(wordFixes) || Object.keys(wordFixes).length > 60) refuse("wordFixes is an object of at most 60 pairs: heard word to right spelling.");
         fixes = {}; for (const [a, b] of Object.entries(wordFixes)) { if (typeof b !== "string" || a.length > 60 || b.length > 60) refuse("Each caption fix is a short word to a short word."); fixes[a] = b; }
       }
-      if (!Object.keys(options).length && !fixes) refuse("Nothing to change. Give pacing, retakes, captions, captionStyle, punchIn, colour, look, voiceClean, music, musicLevel, sfx or wordFixes.");
-      s.decide({ options, ...(fixes ? { wordFixes: fixes } : {}) });
-      const summary = `changed ${[...Object.keys(options), ...(fixes ? ["caption spelling"] : [])].join(", ")}`;
+      // captionFont: the name of a font installed on this Mac ("" = the caption style's own font again)
+      let style;
+      if (captionFont != null) {
+        if (typeof captionFont !== "string" || !(captionFont === "" || /^[A-Za-z0-9][A-Za-z0-9 -]{0,39}$/.test(captionFont))) refuse('captionFont is the plain name of a font installed on this Mac, for example "Futura" or "Avenir Next" (letters, numbers, spaces and hyphens), or "" for the caption style\'s own font.');
+        const cur = readDecisions(s.project).captionStyleCustom || null;
+        style = Captions.withFont(cur, captionFont.trim());
+        if (JSON.stringify(style) === JSON.stringify(cur)) style = undefined;          // already so: nothing to change
+      }
+      if (!Object.keys(options).length && !fixes && style === undefined) refuse(captionFont != null ? "The captions already use that font." : "Nothing to change. Give pacing, retakes, captions, captionStyle, captionFont, punchIn, colour, look, voiceClean, music, musicLevel, sfx or wordFixes.");
+      s.decide({ options, ...(fixes ? { wordFixes: fixes } : {}), ...(style !== undefined ? { captionStyleCustom: style } : {}) });
+      const summary = `changed ${[...Object.keys(options), ...(fixes ? ["caption spelling"] : []), ...(style !== undefined ? ["caption font"] : [])].join(", ")}`;
       onActivity({ client: who, tool: "set_look", project: s.project.id, summary, ids: [] });
-      return { done: summary, now: sizeOf(s), undo: "undo_last_change puts it back." };
+      return { done: summary, now: sizeOf(s), undo: "undo_last_change puts it back.", ...(captionFont && style !== undefined ? { note: `The captions now ask for the font "${captionFont.trim()}". It only shows if that font is installed on this Mac (Font Book); if it is not, the captions fall back to Helvetica Neue and the app's Caption font menu says so. Install the font first if the user gave you a font file.` } : {}) };
     },
     move_phrases({ project: id, phrases, before, reset }, who) {
       const s = project(id);

@@ -250,7 +250,7 @@ async function api(req, res, url) {
     const body = await readBody(req);
     if (body.options) body.options = cleanOptions(body.options);
     const r = s.decide(body);
-    return r && r.ok === false ? json(res, 400, { error: r.error || "That change could not be made." }) : json(res, 200, { ok: true });
+    return r && r.ok === false ? json(res, 400, { error: r.error || "That change could not be made." }) : json(res, 200, r && r.again ? { ok: true, again: r.again } : { ok: true });
   }
   if (req.method === "POST" && action === "undo") return json(res, 200, { ok: s.undo() });
   if (req.method === "POST" && action === "export") { if (s.running || s.exporting) return json(res, 409, { error: "Still working on the last one." }); s.export().catch((e) => s.fail(e)); return json(res, 200, { ok: true }); }
@@ -355,5 +355,6 @@ if (LINK_ON) console.log(`Private link for ${LINK_USERS.join(", ")}: https://${L
 // one bad file or one odd request must never take the whole app down
 process.on("uncaughtException", (e) => console.error("Problem (app kept running):", e.message));
 process.on("unhandledRejection", (e) => console.error("Problem (app kept running):", e && e.message ? e.message : e));
-const quit = () => { for (const s of sessions.values()) s.stop(); if (door) door.close(); server.close(); if (preview) preview.close(); process.exit(0); };
+// Quit always quits: whatever goes wrong while tidying up, the app must not linger half-closed with a page still attached to it.
+const quit = () => { try { for (const s of sessions.values()) s.stop(); if (door) door.close(); server.close(); } catch (e) { console.error("While closing:", e.message); } finally { process.exit(0); } };
 process.on("SIGINT", quit); process.on("SIGTERM", quit);

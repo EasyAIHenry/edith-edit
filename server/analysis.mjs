@@ -672,14 +672,16 @@ export function snapSplit(atoms, edit, t) {
  * numbers by where the phrase sits in the footage: a choice on a phrase that was split goes to both halves.
  * choices: { lines, order, trim }. Returns the same three, renumbered.
  */
-export function renumberChoices(oldAtoms, newAtoms, { lines = {}, order = null, trim = {} } = {}) {
+export function renumberChoices(oldAtoms, newAtoms, { lines = {}, order = null, trim = {}, speed = {}, mute = {} } = {}) {
   const map = []; let j = 0;
   for (const o of oldAtoms) {
     const ids = []; while (j < newAtoms.length && (newAtoms[j].t0 + newAtoms[j].t1) / 2 <= o.t1 + 1e-6) { if ((newAtoms[j].t0 + newAtoms[j].t1) / 2 >= o.t0 - 1e-6) ids.push(j); j++; }
     map[o.id] = ids;
   }
-  const out = { lines: {}, order: null, trim: {} };
+  const out = { lines: {}, order: null, trim: {}, speed: {}, mute: {} };
   for (const [k, v] of Object.entries(lines)) for (const id of map[k] || []) out.lines[id] = v;
+  for (const [k, v] of Object.entries(speed)) for (const id of map[k] || []) out.speed[id] = v;
+  for (const [k, v] of Object.entries(mute)) for (const id of map[k] || []) out.mute[id] = v;
   const full = playOrder(order, oldAtoms.length);
   if (full) out.order = full.flatMap((id) => map[id] || []);
   for (const [k, v] of Object.entries(trim)) {
@@ -739,6 +741,9 @@ export function buildEdit(atoms, words, opts) {
   const order = playOrder(opts.order, atoms.length);      // null = the order they were filmed in
   const splits = cleanSplits(opts.splits), trim = opts.trim && typeof opts.trim === "object" ? opts.trim : {};
   const edge = (v, side) => Array.isArray(v) && typeof v[side] === "number" && Number.isFinite(v[side]) && v[side] !== 0;
+  // set by hand on phrases: a speed (0.5 to 2, 1 = as filmed) and "voice off". Phrases that differ in either are never one part.
+  const speedOf = opts.speed && typeof opts.speed === "object" ? opts.speed : {}, muteOf = opts.mute && typeof opts.mute === "object" ? opts.mute : {};
+  const sp = (a) => cleanSpeed(speedOf[a.id]), mu = (a) => muteOf[a.id] === true;
   const kept = (order ? order.map((i) => atoms[i]) : atoms).filter((a) => isKept(a, decisions));
   const F = (t) => Math.round(t * fps);
   const spans = [];
@@ -754,10 +759,13 @@ export function buildEdit(atoms, words, opts) {
     const joins = last && adjacent && !crossesClip && a.t0 - lastAtom.t1 <= P.keepPause;                            // one part, unless an edge was made here by hand
     const splitAt = joins && splits.length ? splits.find((t) => t > lastAtom.t0 + 1e-6 && t <= a.t0 + 1e-6) : undefined;   // the user split here
     const handEdge = joins && (edge(trim[a.id], 0) || edge(trim[lastAtom.id], 1));                               // or trimmed an edge here
-    if (joins && splitAt === undefined && !handEdge) { last.t1 = s.t1; last.atoms.push(a.id); }
+    const differs = joins && (sp(a) !== sp(lastAtom) || mu(a) !== mu(lastAtom));                                 // or gave the two a different speed or voice
+    if (joins && splitAt === undefined && !handEdge && !differs) { last.t1 = s.t1; last.atoms.push(a.id); }
     else {
-      // a split in the pause between two phrases: both new edges sit exactly on it, so no frame of the pause is lost
-      if (splitAt !== undefined) { const t = Math.min(a.t0, Math.max(lastAtom.t1, splitAt)); last.t1 = t; s.t0 = t; }
+      // a split in the pause between two phrases: both new edges sit exactly on it, so no frame of the pause is lost.
+      // The same where only the speed or the voice changes: the two parts meet in the middle of the pause.
+      if (splitAt !== undefined) { const t = Math.min(a.t0, Math.max(lastAtom.t1, splitAt)); last.t1 = t; s.t0 = t; s.soft = true; }
+      else if (differs) { const t = (lastAtom.t1 + a.t0) / 2; last.t1 = t; s.t0 = t; s.soft = true; }
       spans.push(s);
     }
   }
@@ -790,7 +798,7 @@ export function buildEdit(atoms, words, opts) {
     trimmed = true;
   }
   // frames. Two kept parts never share a frame of footage: that is settled in the order they were filmed, whatever order they play in.
-  const cand = spans.map((s) => { const f0 = Math.max(0, F(s.t0)); return { f0, f1: Math.min(F(total), Math.max(F(s.t1), f0 + 2)), atoms: s.atoms }; });
+  const cand = spans.map((s) => { const f0 = Math.max(0, F(s.t0)); return { f0, f1: Math.min(F(total), Math.max(F(s.t1), f0 + 2)), atoms: s.atoms, soft: !!s.soft }; });
   const filmed = order || trimmed ? [...cand].sort((x, y) => x.f0 - y.f0) : cand;
   let lastF1 = null;
   for (const c of filmed) {
@@ -798,12 +806,18 @@ export function buildEdit(atoms, words, opts) {
     if (c.f1 - c.f0 < 2) { c.drop = true; continue; }
     lastF1 = c.f1;
   }
-  const segments = cand.filter((c) => !c.drop).map((c) => ({ f0: c.f0, f1: c.f1, atoms: c.atoms }));
+  const live = cand.filter((c) => !c.drop), segments = live.map((c) => ({ f0: c.f0, f1: c.f1, atoms: c.atoms }));
+  // speed and voice are written on a part only when they were set, so an edit without them is unchanged
+  const marks = segments.map((s) => { const a = atoms[s.atoms[0]]; return [sp(a), mu(a)]; });
+  // an edge made by a split, or by a change of speed or voice, is no jump cut while the two parts still play one after the
+  // other and still touch in the footage: it is one unbroken picture
+  const unbroken = (i) => i > 0 && live[i].soft && segments[i - 1].f1 === segments[i].f0 && segments[i - 1].atoms[segments[i - 1].atoms.length - 1] === segments[i].atoms[0] - 1;
   const inFilmOrder = order ? [...segments].sort((x, y) => x.f0 - y.f0) : segments;
   // jump cuts get an alternating punch-in so the picture does not twitch
   // (two halves of a split that still play one after the other are one unbroken picture: the punch-in does not change between them)
   let jump = 0;
-  segments.forEach((s, i) => { if (i > 0 && !(splits.length && segments[i - 1].f1 === s.f0)) jump++; s.zoom = opts.punchIn !== false && jump % 2 === 1 ? 1.07 : 1; });
+  segments.forEach((s, i) => { if (i > 0 && !unbroken(i)) jump++; s.zoom = opts.punchIn !== false && jump % 2 === 1 ? 1.07 : 1; });
+  segments.forEach((s, i) => { if (marks[i][0] !== 1) s.speed = marks[i][0]; if (marks[i][1]) s.mute = true; });
 
   // cuts = everything between kept segments, named by what was in there
   const cuts = []; let cursor = 0;
@@ -821,16 +835,20 @@ export function buildEdit(atoms, words, opts) {
   });
   if (total - cursor / fps > 0.02) cuts.push(describe(cursor / fps, total, "end"));
 
-  const frames = segments.reduce((n, s) => n + (s.f1 - s.f0), 0);
+  const frames = segments.reduce((n, s) => n + segFrames(s), 0);
   return { fps, segments, cuts, frames, duration: frames / fps, rawDuration: total, ...(order ? { reordered: true } : {}), ...(trimmed ? { trimmed: true, trimApplied } : {}), ...(splits.length ? { split: true } : {}) };
 }
 
 /** Where a raw moment sits in the edit: { e, start, end } (edit seconds; start and end of the part it is in), or null if it was cut. */
 export function placeInEdit(segments, fps, t) {
   let acc = 0;
-  for (const s of segments) { const a = s.f0 / fps, b = s.f1 / fps; if (t >= a && t < b) return { e: acc + (t - a), start: acc, end: acc + (b - a) }; acc += b - a; }
+  for (const s of segments) { const a = s.f0 / fps, b = s.f1 / fps, v = s.speed || 1, len = v === 1 ? b - a : segFrames(s) / fps; if (t >= a && t < b) return { e: acc + Math.min(len, (t - a) / v), start: acc, end: acc + len, speed: v }; acc += len; }
   return null;
 }
+/** A speed set by hand, made safe: 0.5 to 2, in steps of a hundredth; anything else is 1 (as filmed). */
+export const cleanSpeed = (v) => (typeof v === "number" && Number.isFinite(v) && v >= 0.5 && v <= 2 ? Math.round(v * 100) / 100 : 1);
+/** How many frames of the edit a part takes (its footage, faster or slower when a speed was set). */
+export const segFrames = (s) => (s.speed && s.speed !== 1 ? Math.max(1, Math.round((s.f1 - s.f0) / s.speed)) : s.f1 - s.f0);
 /** A word cut through by hand (a split or a trimmed edge) is in the edit when its middle is. */
 export const wordInEdit = (edit, w) => placeInEdit(edit.segments, edit.fps, (w.t0 + w.t1) / 2) != null;
 
@@ -839,8 +857,8 @@ export function rawToEdit(segments, fps, t) {
   let acc = 0;
   for (const s of segments) {
     const a = s.f0 / fps, b = s.f1 / fps;
-    if (t >= a && t < b) return acc + (t - a);
-    acc += b - a;
+    if (t >= a && t < b) return s.speed && s.speed !== 1 ? acc + Math.min(segFrames(s) / fps, (t - a) / s.speed) : acc + (t - a);
+    acc += s.speed && s.speed !== 1 ? segFrames(s) / fps : b - a;
   }
   return null;
 }
@@ -873,6 +891,10 @@ export function buildCaptions(atoms, words, edit, opts = {}) {
   const fps = edit.fps, fixes = opts.wordFixes ?? {}, decisions = opts.decisions ?? {};
   const display = opts.script ? applyScript(words, opts.script) : words.map((w) => w.w);
   const fix = (s) => { const k = norm(s); const f = fixes[k]; return f ? s.replace(/[\p{L}\p{N}']+/u, f) : s; };
+  const hide = new Set(Array.isArray(opts.hide) ? opts.hide : []);   // words whose caption the user deleted
+  // words the user typed over what was heard: heard word number -> the text to show there ("" = nothing)
+  const typed = opts.text && typeof opts.text === "object" ? opts.text : {}, anyTyped = Object.keys(typed).length > 0;
+  const over = (wi) => (anyTyped && typeof typed[wi] === "string" ? typed[wi].split(/\s+/).filter(Boolean) : undefined);
   const live = [];
   for (const a of atoms) {
     if (!isKept(a, decisions)) continue;
@@ -882,13 +904,14 @@ export function buildCaptions(atoms, words, edit, opts = {}) {
         // edges were made by hand and may run through a word: it is shown when its middle is in the edit, and timed inside the part its middle is in
         const mid = (words[wi].t0 + words[wi].t1) / 2, p = placeInEdit(edit.segments, fps, mid);
         if (!p) continue;
-        e0 = Math.max(p.start, p.e - (mid - words[wi].t0)); e1 = Math.min(p.end, p.e + (words[wi].t1 - mid));
+        e0 = Math.max(p.start, p.e - (mid - words[wi].t0) / p.speed); e1 = Math.min(p.end, p.e + (words[wi].t1 - mid) / p.speed);
       } else {
         e0 = rawToEdit(edit.segments, fps, words[wi].t0 + 0.001); e1 = rawToEdit(edit.segments, fps, Math.max(words[wi].t0 + 0.002, words[wi].t1 - 0.001));
       }
       if (e0 == null) continue;
       const seg = edit.segments.findIndex((sg) => sg.atoms.includes(a.id));
-      live.push({ text: fix(display[wi]), e0, e1: e1 ?? e0 + 0.3, atom: a.id, seg });
+      const ov = over(wi);
+      live.push({ text: fix(display[wi]), raw: display[wi], e0, e1: e1 ?? e0 + 0.3, atom: a.id, seg, wi, ...(hide.has(wi) ? { gone: true } : {}), ...(ov ? { over: ov } : {}) });
     }
   }
   if (edit.reordered) live.sort((x, y) => x.e0 - y.e0);              // parts were moved: the words go in the order they are heard
@@ -911,20 +934,68 @@ export function buildCaptions(atoms, words, edit, opts = {}) {
     chunks.push(...out);
   }
   const clean = (s) => s.replace(/[,.;:!?]+(["')]?)$/, "$1");
-  const caps = chunks.map((c) => ({
-    text: c.map((w) => clean(w.text)).join(" "),
-    f0: Math.round(c[0].e0 * fps),
-    f1: Math.round(c[c.length - 1].e1 * fps),
-    words: c.map((w) => ({ w: clean(w.text), f: Math.round(w.e0 * fps) })),
-  }));
+  const caps = chunks.map((all) => {
+    // a caption whose words were all deleted stays here as an empty one until the timing is done (it is dropped at the end)
+    // (the captions are still cut up by the words that were heard, so typing over one never moves its neighbours)
+    const kept = hide.size || anyTyped ? all.filter((w) => !w.gone) : all;
+    const c = anyTyped ? kept.filter((w) => !(w.over && !w.over.length)) : kept;
+    // where the user can type: every word of this caption that was not deleted, with the text it would show untouched
+    const slots = all.filter((w) => !w.gone).map((w) => ({ wi: w.wi, base: clean(w.text), key: norm(w.raw), ...(w.over ? { typed: true } : {}) }));
+    if (!c.length) { const none = { text: "", f0: Math.round(all[0].e0 * fps), f1: Math.round(all[all.length - 1].e1 * fps), words: [{ w: "", f: Math.round(all[0].e0 * fps) }] }; Object.defineProperty(none, "slots", { value: slots, enumerable: false }); return none; }
+    // typed words share the time of the heard word they replace, in equal steps
+    const shown = c.flatMap((w) => (w.over ? w.over.map((t, k) => ({ w: t, f: Math.round((w.e0 + ((w.e1 - w.e0) * k) / w.over.length) * fps) })) : [{ w: clean(w.text), f: Math.round(w.e0 * fps) }]));
+    // a caption with typed words keeps the place of its heard words (also the ones typed away), so its neighbours never move
+    const span = c.some((w) => w.over) || c.length < kept.length ? kept : c;
+    const cap = { text: shown.map((w) => w.w).join(" "), f0: Math.round(span[0].e0 * fps), f1: Math.round(span[span.length - 1].e1 * fps), words: shown };
+    if (span === kept && anyTyped && (c.some((w) => w.over) || c.length < kept.length)) Object.defineProperty(cap, "typed", { value: true, enumerable: false });
+    // which heard words it holds (not part of the caption itself: it is not written to files and does not count in the export's fingerprint)
+    Object.defineProperty(cap, "wi", { value: c.map((w) => w.wi), enumerable: false });
+    Object.defineProperty(cap, "slots", { value: slots, enumerable: false });
+    return cap;
+  });
   const hold = Math.round(fps * 0.35);
   caps.forEach((c, i) => {
     const next = caps[i + 1];
     c.words[0].f = c.f0;
     c.f1 = next ? (next.f0 - c.f1 <= Math.round(fps * 0.6) ? next.f0 : c.f1 + hold) : Math.min(edit.frames, c.f1 + hold);
     if (c.f1 <= c.f0 + 2) c.f1 = next ? next.f0 : c.f0 + hold;
+    // typed words: each one gets its moment on screen (a few frames at least), in order, inside its caption
+    if (c.typed && c.words.length > 1) {
+      const n = c.words.length, step = Math.max(1, Math.min(Math.round(fps * 0.16), Math.floor((c.f1 - c.f0) / n)));
+      for (let k = 1; k < n; k++) c.words[k].f = Math.max(c.words[k].f, c.words[k - 1].f + step);
+      for (let k = n - 1; k > 0; k--) c.words[k].f = Math.min(c.words[k].f, c.f1 - step * (n - k));
+      for (let k = 1; k < n; k++) c.words[k].f = Math.max(c.words[k].f, c.words[k - 1].f);       // more words than frames: never before the caption, never backwards
+    }
   });
   return caps.filter((c) => c.text.trim() && c.f1 > c.f0);
+}
+
+/**
+ * The words someone typed for a caption, laid over the words that were heard there: one list of typed words per heard
+ * word. Words that did not change stay on the word they were heard on; what was typed between them shares the heard
+ * words in between (so each typed word still shows while its part of the sentence is being said).
+ */
+export function spreadWords(heard, typed) {
+  const m = heard.length, n = typed.length, out = heard.map(() => []);
+  if (!m) return out;
+  const same = (w) => w.toLowerCase().replace(/[^\p{L}\p{N}']/gu, "");      // any script, not only a to z
+  const a = heard.map(same), b = typed.map(same);
+  const dp = Array.from({ length: m + 1 }, () => new Uint16Array(n + 1));
+  for (let i = m - 1; i >= 0; i--) for (let j = n - 1; j >= 0; j--) dp[i][j] = a[i] && a[i] === b[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
+  const between = (i0, i1, j0, j1) => {                    // heard words i0..i1 and typed words j0..j1 that have no match
+    const hs = i1 - i0, ts = j1 - j0;
+    if (!ts) return;
+    if (hs) { for (let k = 0; k < ts; k++) out[i0 + Math.floor((k * hs) / ts)].push(typed[j0 + k]); return; }
+    // nothing was heard there: they go after the word before, or in front of the very first one
+    if (i0 > 0) out[i0 - 1].push(...typed.slice(j0, j1)); else out[0].unshift(...typed.slice(j0, j1));
+  };
+  let i = 0, j = 0, pi = 0, pj = 0;
+  while (i < m && j < n) {
+    if (a[i] && a[i] === b[j]) { between(pi, i, pj, j); out[i].push(typed[j]); i++; j++; pi = i; pj = j; }
+    else if (dp[i + 1][j] >= dp[i][j + 1]) i++; else j++;
+  }
+  between(pi, m, pj, n);
+  return out;
 }
 
 /** The kept phrases in the order they are heard in the edit, each with its place in it: [{ a, e0, e1 }] (edit seconds). */
@@ -935,7 +1006,7 @@ export function keptInPlayOrder(atoms, decisions, edit) {
     let e0 = rawToEdit(edit.segments, edit.fps, a.t0 + 0.001), e1 = rawToEdit(edit.segments, edit.fps, a.t1 - 0.001);
     // moved or hand-cut parts: a phrase with an edge trimmed off still has its place, the stretch of it that is in the edit
     if ((edit.reordered || edit.trimmed || edit.split) && (e0 == null || e1 == null)) {
-      let p = null; for (const t of [(a.t0 + a.t1) / 2, a.t0 + 0.05, a.t1 - 0.05]) { p = placeInEdit(edit.segments, edit.fps, t); if (p) { e0 ??= Math.max(p.start, p.e - (t - a.t0)); e1 ??= Math.min(p.end, p.e + (a.t1 - t)); break; } }
+      let p = null; for (const t of [(a.t0 + a.t1) / 2, a.t0 + 0.05, a.t1 - 0.05]) { p = placeInEdit(edit.segments, edit.fps, t); if (p) { e0 ??= Math.max(p.start, p.e - (t - a.t0) / p.speed); e1 ??= Math.min(p.end, p.e + (a.t1 - t) / p.speed); break; } }
     }
     if (e0 != null && e1 != null) out.push({ a, e0, e1 });
   }

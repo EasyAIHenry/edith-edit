@@ -15,16 +15,24 @@
     for (const kid of kids.flat()) if (kid != null && kid !== false) e.append(kid.nodeType ? kid : document.createTextNode(String(kid)));
     return e;
   }
+  // The app gives this page a pass when the page is loaded, and makes a new one each time the app starts. A page left
+  // open across a restart holds the old pass: fetch the page again (that hands over the new pass) and carry on.
+  let renewing = null;
+  const renewPass = () => (renewing = renewing || fetch("/", { cache: "no-store" }).then((r) => r.ok, () => false).finally(() => { setTimeout(() => { renewing = null; }, 1500); }));
+  /** fetch, with one more try on a new pass when the app says the old one is no good. */
+  async function fetchPass(path, opts) { let r = await fetch(path, opts); if (r.status === 403 && (await renewPass())) r = await fetch(path, opts); return r; }
   async function api(path, { method = "GET", body } = {}) {
-    const r = await fetch(path, { method, headers: body ? { "Content-Type": "application/json" } : undefined, body: body ? JSON.stringify(body) : undefined });
+    const r = await fetchPass(path, { method, headers: body ? { "Content-Type": "application/json" } : undefined, body: body ? JSON.stringify(body) : undefined });
     const j = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(j.error || "That didn't work.");
     return j;
   }
   let toastTimer = null;
-  function toast(msg, bad = false) {
+  /** A short note at the bottom. action = { label, run }: one button in it (the note then stays longer). */
+  function toast(msg, bad = false, action = null) {
     const t = $("#toast"); t.textContent = msg; t.className = "toast" + (bad ? " bad" : "") + ($("#home").classList.contains("hidden") ? "" : " low");
-    clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.add("hidden"), bad ? 7000 : 3600);
+    if (action) t.append(h("button", { class: "ghost small", type: "button", onclick: () => { t.classList.add("hidden"); action.run(); } }, action.label));
+    clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.add("hidden"), action ? 12000 : bad ? 7000 : 3600);
   }
   function tween(ms, fn) { return new Promise((res) => { const t0 = performance.now(); const step = (now) => { const p = clamp((now - t0) / ms, 0, 1); fn(p); if (p < 1) requestAnimationFrame(step); else res(); }; requestAnimationFrame(step); }); }
 
@@ -206,17 +214,29 @@
   const decide = (patch) => api(`/api/projects/${enc(pid)}/decide`, { method: "POST", body: patch }).then(() => true, (e) => { toast(e.message, true); return false; });
 
   function openProject(id) {
-    pid = id; S = null; chain = Promise.resolve();
+    pid = id; S = null; chain = Promise.resolve(); relistens = 0; $("#toast").classList.add("hidden");
     Object.assign(V, { live: false, replay: false, adding: false, ended: false, done: new Set(), active: null, shown: null, showCuts: false, mode: "edit", checksShown: 0, folds: new Set() });
     $("#home").classList.add("hidden"); $("#editor").classList.remove("hidden");
-    if (!tl) { tl = new EdithTimeline($("#tl")); tl.onSeek = seek; tl.onCut = toggleCut; tl.onMove = movePart; tl.onTrim = trimPart; tl.onShot = moveShot; tl.onSelect = renderTools; }
+    if (!tl) { tl = new EdithTimeline($("#tl")); tl.onSeek = seek; tl.onCut = toggleCut; tl.onMove = movePart; tl.onTrim = trimPart; tl.onShot = moveShot; tl.onSelect = renderTools; tl.onEdit = editCaption; }
     hideCursors();
     if (es) es.close();
+    listen(id);
+  }
+  /** The live line to the app. When the app is restarted the line drops for good: get a new pass and open it again. */
+  let relisten = null, relistens = 0;
+  function listen(id) {
+    clearTimeout(relisten);
     es = new EventSource(`/api/projects/${enc(id)}/events`);
-    es.onmessage = (m) => onEvent(JSON.parse(m.data));
+    const mine = es;
+    es.onmessage = (m) => { relistens = 0; onEvent(JSON.parse(m.data)); };
+    es.onerror = () => {
+      if (es !== mine || mine.readyState !== 2) return;          // 2 = closed (the browser gave up); otherwise it retries by itself
+      if (relistens >= 5) return toast("Lost touch with Edith edit. Check the app is running, then reload this page.", true);
+      relisten = setTimeout(async () => { if (es !== mine || pid !== id) return; const ok = await renewPass(); if (es === mine && pid === id && ok) listen(id); }, 2000 * 2 ** relistens++);
+    };
   }
   function goHome() {
-    if (es) es.close(); es = null; video.pause(); S = null; pid = null;
+    clearTimeout(relisten); relistens = 0; if (es) es.close(); es = null; video.pause(); S = null; pid = null; $("#toast").classList.add("hidden"); shutCapEdit();
     $("#editor").classList.add("hidden"); $("#home").classList.remove("hidden"); loadHome();
   }
 
@@ -263,6 +283,8 @@
     if (S.edit) { Object.assign(tl.v, { k: 1, rawIn: 1, wave: 1, marked: null, caps: Infinity, music: 1, fx: Infinity }); V.shown = null; V.done = new Set(["organise", "listen", "deadair", "retakes", "captions", "sound"]); V.checksShown = 99; }
     else { Object.assign(tl.v, { k: 0, rawIn: S.total ? 1 : 0, wave: S.peaks ? 1 : 0, marked: new Set(), caps: 0 }); V.shown = new Set(); }
     V.adding = !!S.running && !!S.edit;                  // opened while footage is being added: it shows as busy until that is done
+    // the first time an edited video is opened in this browser, the tools guide comes up by itself, once
+    if (S.edit && !S.running) { try { if (!localStorage.getItem("edith-guide-seen")) $("#guide").classList.remove("hidden"); } catch {} }
     tl.fit(); loadStrip(); renderAll(); updateStage();
     if (!S.running && !S.atoms.length && S.project.sources.length && !S.error) api(`/api/projects/${enc(pid)}/run`, { method: "POST" }).catch((e) => toast(e.message, true));
   }
@@ -287,15 +309,32 @@
   function renderInfo() {
     const el = $("#tl-info");
     if (!S || !S.edit) { el.textContent = S && S.total ? "Raw footage" : ""; $("#tl-order").classList.add("hidden"); return; }
-    el.textContent = V.adding ? "Edith is working on the footage…" : `${S.edit.segments.length} kept parts · ${S.edit.cuts.length} cuts · ${clock(S.total - S.edit.duration)} taken out${S.edit.reordered ? " · parts moved" : ""}. Click a part to select it, drag it to move it, drag an edge to trim it.`;
+    el.textContent = V.adding ? "Edith is working on the footage…" : `${S.edit.segments.length} kept parts · ${S.edit.cuts.length} cuts · ${clock(S.total - S.edit.duration)} taken out${S.edit.reordered ? " · parts moved" : ""}. Click a part, a caption or the voice to select it. "Tools guide" shows everything.`;
     $("#tl-order").classList.toggle("hidden", !S.edit.reordered);
   }
   // ---------------------------------------------------------------- cutting tools: select, split, delete, trim
   const editing = () => S && S.edit && !V.adding && !V.live && tl.kk() >= 0.999;
   function renderTools() {
-    const ok = !!editing(), sel = tl ? tl.sel : null;
+    const ok = !!editing();
+    // the box for a caption's words stays on its caption when the edit changes under it (a colour change finishing, the user's AI): nothing typed is lost
+    if (capEditing) {
+      const at = ok ? (S.capWords || []).findIndex((w) => w.includes(capEditing.word)) : -1;
+      if (at < 0) shutCapEdit();
+      else { capEditing.i = at; if (!tl.sel || tl.sel.kind !== "cap" || tl.sel.i !== at) { tl.sel = { kind: "cap", i: at }; tl.touch(); } placeCapEdit(); }
+    }
+    const sel = tl ? tl.sel : null;
     $("#tl-split").disabled = !ok; $("#tl-del").disabled = !ok || !sel;
-    $("#tl-del").textContent = sel && sel.kind === "broll" ? "Remove shot" : "Delete";
+    $("#tl-words").disabled = !ok || !sel || sel.kind !== "cap";
+    const part = ok && sel && (sel.kind === "part" || sel.kind === "voice") ? S.edit.segments[sel.i] : null;
+    $("#tl-del").textContent = !sel ? "Delete" : sel.kind === "broll" ? "Remove shot" : sel.kind === "cap" ? "Delete caption" : sel.kind === "voice" ? (part && part.mute ? "Voice on" : "Voice off") : "Delete";
+    // speed belongs to a part: the menu wakes up when one is selected and shows how fast it plays
+    const sp = $("#tl-speed"), pick = ok && sel && sel.kind === "part" ? S.edit.segments[sel.i] : null;
+    const now = String(pick && pick.speed ? pick.speed : 1);
+    for (const o of [...sp.options]) if (o.dataset.own) o.remove();
+    if (![...sp.options].some((o) => o.value === now)) { const o = h("option", { value: now }, `${now}×`); o.dataset.own = "1"; sp.append(o); }
+    sp.disabled = !pick; sp.value = now;
+    const cb = $("#tl-caps"), nc = S ? S.capsHidden || 0 : 0;
+    cb.classList.toggle("hidden", !nc); cb.textContent = "Show deleted captions";
     // shots whose moment was cut cannot be seen on the timeline: say so, and offer to clear them
     const lost = S && S.broll ? S.broll.filter((b) => b.hidden) : [], hb = $("#tl-hidden");
     hb.classList.toggle("hidden", !lost.length); hb.textContent = `${lost.length} hidden shot${lost.length > 1 ? "s" : ""}`;
@@ -318,17 +357,64 @@
   function deleteSelected() {
     const sel = tl.sel; if (!editing() || !sel) return;
     if (sel.kind === "broll") return void decide({ broll: { remove: sel.id } }).then((ok) => ok && toast("Shot removed. Undo puts it back."));
+    // a caption alone: its words lose their caption, the picture and the voice stay
+    if (sel.kind === "cap") { const words = (S.capWords || [])[sel.i]; if (!words || !words.length) return; return void decide({ noCaption: { add: words } }).then((ok) => ok && toast("Caption deleted. The picture and the voice stay. Undo puts it back.")); }
+    // the voice alone: off (or back on) for that part, the picture stays
+    if (sel.kind === "voice") { const p = S.edit.segments[sel.i]; if (!p) return; const on = !p.mute; tl.keepSel = p.atoms[0]; return void decide({ mute: { atoms: p.atoms, on } }).then((ok) => ok && toast(on ? "Voice off for this part. The picture stays. Press Delete again to switch it back on." : "Voice back on.")); }
     const part = S.edit.segments[sel.i]; if (!part) return;
     if (S.edit.segments.length < 2) return toast("That is the only part left. An edit needs at least one.");
     const lines = {}; for (const id of part.atoms) lines[id] = "cut";
     video.pause(); decide({ lines }).then((ok) => ok && toast("Part deleted. Undo puts it back, or click its line in the transcript."));
   }
+  /** Change the words of caption i: a small box opens just above it on the timeline. Only the words on screen change. */
+  let capEditing = null;
+  function editCaption(i) {
+    if (!editing()) return toast(V.showCuts ? "Hide the cuts first, then change the words." : "Wait until the edit has finished.");
+    const cap = (S.captions || [])[i], words = (S.capWords || [])[i]; if (!cap || !words || !words.length) return;
+    const box = $("#cap-edit"), inp = $("#ce-text"), heard = (S.capHeard || [])[i];
+    if (capEditing && capEditing.word === words[0]) return void inp.focus();          // already open on this caption: keep what is typed
+    video.pause();
+    capEditing = { i, word: words[0], was: cap.text, project: pid };
+    inp.value = cap.text;
+    $("#ce-heard").classList.toggle("hidden", !heard);
+    $("#ce-note").textContent = heard ? `Heard: ${heard}` : "Type what this caption should say. The voice does not change.";
+    box.classList.remove("hidden"); placeCapEdit();
+    inp.focus(); inp.select();
+  }
+  function placeCapEdit() {
+    const box = $("#cap-edit"), r = (capEditing && tl.capRect(capEditing.i)) || { left: 120, top: window.innerHeight - 260 };
+    box.style.left = `${clamp(r.left - 10, 10, window.innerWidth - box.offsetWidth - 10)}px`;
+    box.style.top = `${Math.max(10, r.top - box.offsetHeight - 8)}px`;
+  }
+  function shutCapEdit() { if (!capEditing) return; capEditing = null; $("#cap-edit").classList.add("hidden"); if (document.activeElement && document.activeElement.closest && document.activeElement.closest("#cap-edit")) document.activeElement.blur(); }
+  async function saveCaption(text) {
+    const c = capEditing; if (!c || c.busy || c.project !== pid) return;
+    if (text != null) { text = text.trim().replace(/\s+/g, " "); if (text === c.was) return shutCapEdit(); }
+    c.busy = true;
+    const project = pid;
+    let r; try { r = await api(`/api/projects/${enc(project)}/decide`, { method: "POST", body: { captionText: { word: c.word, text } } }); } catch (e) { c.busy = false; return toast(e.message, true); }
+    if (capEditing === c) shutCapEdit();
+    if (pid !== project) return;
+    const again = r.again;
+    if (text == null) toast("This caption shows what was heard again.");
+    else if (!text) toast("Caption deleted. The picture and the voice stay. Undo puts it back.");
+    else if (again) toast(`Changed here. "${again.word}" is in ${again.count} more caption${again.count > 1 ? "s" : ""}.`, false, { label: `Change ${again.count > 1 ? "them all" : "it too"} to "${again.to}"`, run: () => { if (pid === project) decide({ wordFixes: { [again.key]: again.to } }).then((ok) => ok && toast(`Every "${again.word}" now reads "${again.to}".`)); } });
+    else toast("Caption changed. Undo puts it back.");
+  }
+  /** The selected part plays at this speed from now on (1 = as filmed). */
+  function setSpeed(value) {
+    const sel = tl.sel; if (!editing() || !sel || sel.kind !== "part") return renderTools();
+    const part = S.edit.segments[sel.i]; if (!part) return;
+    tl.keepSel = part.atoms[0]; video.pause();
+    decide({ speed: { atoms: part.atoms, value } }).then((ok) => ok && toast(value === 1 ? "Back to normal speed." : `This part now plays at ${value}×. The voice keeps its pitch.`));
+  }
   /** An edge of a part was dragged by `by` seconds (to the right is positive). */
   function trimPart(i, side, by) {
     if (!editing()) return;
     const part = S.edit.segments[i]; if (!part) return;
+    by *= part.speed || 1;                                // the drag is in seconds of the edit; the trim is in seconds of footage
     const atom = side === "in" ? part.atoms[0] : part.atoms[part.atoms.length - 1], cur = (S.decisions.trim || {})[atom] || [0, 0];
-    tl.keepSel = true; video.pause();
+    tl.keepSel = part.atoms[0]; video.pause();
     decide({ trim: side === "in" ? { atom, in: +(cur[0] + by).toFixed(3) } : { atom, out: +(cur[1] - by).toFixed(3) } });
   }
   /** A b-roll shot was dragged: its middle ("m") moves it, its left or right edge changes where it starts or how long it shows. */
@@ -352,7 +438,7 @@
       if (file) {
         if (!VIDEO.test(file.name)) return toast(`Edith reads ${KINDS}.`, true);
         toast(`Copying ${file.name} in…`);
-        const res = await fetch(`/api/projects/${enc(pid)}/broll?name=${enc(file.name)}`, { method: "PUT", body: file });
+        const res = await fetchPass(`/api/projects/${enc(pid)}/broll?name=${enc(file.name)}`, { method: "PUT", body: file });
         r = await res.json().catch(() => ({})); if (!res.ok) return toast(r.error || `Could not add ${file.name}.`, true);
       } else {
         if (away) return $("#broll-input").click();
@@ -536,6 +622,33 @@
     return h("div", { class: "style-row" }, STYLES.map(([name, note, set]) =>
       h("button", { class: "chip-btn" + (Object.entries(set).every(([k, v]) => cur[k] === v) ? " on" : ""), type: "button", title: note, onclick: () => { decide({ options: set }); toast(`Style: ${name}. ${note}.`); } }, name)));
   }
+  /** Is this font on the device the page is open on? (Text set in it is a different width from both stand-in faces.) */
+  const fontSeen = new Map();
+  function hasFont(family) {
+    if (family === "system-ui" || !family) return true;
+    if (fontSeen.has(family)) return fontSeen.get(family);
+    const ctx = document.createElement("canvas").getContext("2d"), probe = "mmmwwwlliI10 Qgy@";
+    const w = (f) => { ctx.font = `72px ${f}`; return ctx.measureText(probe).width; };
+    const yes = w(`"${family}", monospace`) !== w("monospace") || w(`"${family}", serif`) !== w("serif");
+    fontSeen.set(family, yes); return yes;
+  }
+  /** The caption font menu: the library, plus the font the user's own AI set if it is not one of ours. */
+  function fontRows(sel) {
+    const F = EdithCaptions, custom = S.decisions.captionStyleCustom || {}, own = custom.font ? F.fontName(custom.font) : "";
+    const lib = own ? F.fontOfName(own) : null, here = /^(127\.0\.0\.1|localhost)$/.test(location.hostname);
+    const opts = [["", "The style's own"], ...F.FONTS.filter((f) => !here || hasFont(f.family)).map((f) => [f.key, f.label]), ...(own && !lib ? [["*", `${own.slice(0, 26)} (added)`]] : [])];
+    const set = (key) => {
+      if (key === "*") return;
+      const f = F.FONTS.find((x) => x.key === key);
+      decide({ captionStyleCustom: F.withFont(custom, f ? f.family : "") }).then((ok) => ok && toast(f ? `Captions are in ${f.label} now.` : "Captions use the style's own font again."));
+    };
+    const missing = here && own && !lib && !hasFont(own);
+    return [
+      h("div", { class: "opt", title: "The letters the captions are set in. These fonts come with every Mac, so the export always matches what you see." }, "Caption font", sel(lib ? lib.key : own ? "*" : "", opts, set)),
+      missing ? h("p", { class: "opt-note" }, `"${own}" is not installed on this Mac, so the captions fall back to Helvetica Neue. Install it in Font Book, or pick a font above.`) : null,
+      h("p", { class: "opt-note" }, "Want a font that is not in the list? Connect your Claude or ChatGPT (Codex) under YOUR OWN AI and ask for it by name."),
+    ].filter(Boolean);
+  }
   function renderOptions() {
     const box = $("#options"); box.replaceChildren(); if (!S) return;
     const o = { ...S.project.options, ...(S.decisions.options || {}) };
@@ -545,6 +658,7 @@
     box.append(h("h3", {}, "LOOK AND PACE"),
       h("div", { class: "opt" }, "Pace", sel(o.pacing, [["tight", "Tight"], ["natural", "Natural"]], (v) => decide({ options: { pacing: v } }))),
       h("div", { class: "opt" }, "Captions", sel(o.captions === false ? "none" : o.captionStyle, [...Object.entries(EdithCaptions.STYLES).map(([k, s]) => [k, s.label]), ["none", "No captions"]], (v) => decide({ options: v === "none" ? { captions: false } : { captions: true, captionStyle: v } }))),
+      ...fontRows(sel),
       h("div", { class: "opt", title: "Careful only cuts a line when the same words are said again, and marks the rest for you to check. Bold also cuts what is probably an earlier take." }, "Retakes", sel(o.retakes === "bold" ? "bold" : "careful", [["careful", "Careful"], ["bold", "Bold"]], (v) => decide({ options: { retakes: v } }))),
       h("div", { class: "opt", title: "Auto: flat (log) footage is corrected. If your looks library has the camera maker's own look for that camera, it is used and the brightness is balanced; otherwise the picture is measured and corrected. Or pick a look yourself." }, "Colour",
         sel(o.colour === "off" || o.colour === "fix" ? o.colour : o.colour === "look" && (S.looks || []).some((l) => l.name === o.look) ? `look:${o.look}` : "auto",
@@ -575,7 +689,7 @@
     const input = $("#look-input"); input.value = "";
     input.onchange = async () => {
       const f = input.files[0]; if (!f) return renderOptions();
-      const r = await fetch(`/api/looks?name=${enc(f.name)}`, { method: "PUT", body: f });
+      const r = await fetchPass(`/api/looks?name=${enc(f.name)}`, { method: "PUT", body: f });
       const j = await r.json().catch(() => ({}));
       if (!r.ok) { toast(j.error || `Could not add ${f.name}.`, true); return renderOptions(); }
       toast("Look added. The preview is updating."); S.looks = [...(S.looks || []).filter((l) => l.name !== j.name), { name: j.name, label: j.name.replace(/\.cube$/i, ""), maker: null }];
@@ -591,7 +705,7 @@
       let last = null;
       for (const f of list) {
         toast(`Copying ${f.name} into the project…`);
-        const r = await fetch(`/api/projects/${enc(pid)}/sound?kind=${kind}&name=${enc(f.name)}`, { method: "PUT", body: f });
+        const r = await fetchPass(`/api/projects/${enc(pid)}/sound?kind=${kind}&name=${enc(f.name)}`, { method: "PUT", body: f });
         const j = await r.json().catch(() => ({}));
         if (!r.ok) { toast(j.error || `Could not add ${f.name}.`, true); continue; }
         last = j.name;
@@ -779,7 +893,7 @@
     if (!sent) return;
     // whatever arrived is put into the edit. If an export started meanwhile, wait for it rather than leave the clip lying there.
     for (let tries = 0; tries < 200; tries++) {
-      const r = await fetch(`/api/projects/${enc(pid)}/extend`, { method: "POST" });
+      const r = await fetchPass(`/api/projects/${enc(pid)}/extend`, { method: "POST" });
       if (r.ok) { if (!problem) toast("Listening to the new footage…"); return; }
       if (r.status !== 409) { const j = await r.json().catch(() => ({})); return toast(j.error || "The new footage could not be added.", true); }
       if (tries === 0) toast("The new footage is added as soon as Edith has finished what it is doing.");
@@ -851,13 +965,14 @@
     if (!S || !video.dataset.src) { $("#badge").textContent = ""; return; }
     const fps = fpsNum(), t = video.currentTime;
     if (V.mode === "final") {
-      showShot(null); $("#badge").textContent = "FINISHED VIDEO"; $("#time").textContent = `${clock(t)} / ${clock(video.duration || S.export.duration)}`;
+      showShot(null); if (video.playbackRate !== 1) video.playbackRate = 1; video.muted = false; $("#badge").textContent = "FINISHED VIDEO"; $("#time").textContent = `${clock(t)} / ${clock(video.duration || S.export.duration)}`;
       video.style.transform = ""; tl.v.play = tl.editToRaw(t); tl.touch(); return;
     }
-    if (!S.edit) { showShot(null); $("#badge").textContent = `RAW · ${clock(S.total)}`; $("#time").textContent = `${clock(t)} / ${clock(S.total)}`; tl.v.play = t; tl.touch(); return; }
+    if (!S.edit) { showShot(null); if (video.playbackRate !== 1) video.playbackRate = 1; video.muted = false; $("#badge").textContent = `RAW · ${clock(S.total)}`; $("#time").textContent = `${clock(t)} / ${clock(S.total)}`; tl.v.play = t; tl.touch(); return; }
     const segs = S.edit.segments, f = t * fps;
     let si = -1, acc = 0, ef = null;
-    for (let i = 0; i < segs.length; i++) { if (f >= segs[i].f0 - 0.01 && f < segs[i].f1 - 0.02) { si = i; ef = acc + (f - segs[i].f0); break; } acc += segs[i].f1 - segs[i].f0; }
+    const lenOf = (s) => (s.speed && s.speed !== 1 ? Math.max(1, Math.round((s.f1 - s.f0) / s.speed)) : s.f1 - s.f0);
+    for (let i = 0; i < segs.length; i++) { const n = lenOf(segs[i]); if (f >= segs[i].f0 - 0.01 && f < segs[i].f1 - 0.02) { si = i; ef = acc + Math.min(n, (f - segs[i].f0) / (segs[i].speed || 1)); break; } acc += n; }
     if (video.paused) playSeg = -1;
     else if (!video.seeking) {
       if (playSeg >= 0 && playSeg < segs.length) {
@@ -873,6 +988,8 @@
       }
     }
     video.style.transform = si >= 0 && segs[si].zoom > 1 ? `scale(${segs[si].zoom})` : "";
+    const rate = si >= 0 && segs[si].speed ? segs[si].speed : 1; if (video.playbackRate !== rate) video.playbackRate = rate;
+    video.muted = si >= 0 && !!segs[si].mute;
     showShot(ef != null ? ef / fps : null);
     if (ef != null && S.captions.length && tl.v.caps > 0) {
       const o = { ...S.project.options, ...(S.decisions.options || {}) }, style = EdithCaptions.styleOf(o.captionStyle, S.decisions.captionStyleCustom);
@@ -919,13 +1036,38 @@
     $("#tl-undo").addEventListener("click", () => { if (S && S.edit) api(`/api/projects/${enc(pid)}/undo`, { method: "POST" }).then((r) => toast(r.ok ? "Last change undone." : "Nothing to undo."), (e) => toast(e.message, true)); });
     $("#tl-add").addEventListener("click", addMore);
     $("#tl-split").addEventListener("click", splitHere);
+    // the picture is fetched with the same pass as everything else: if the app was restarted under this page, get a new pass and load it again (once per file)
+    video.addEventListener("error", async () => {
+      const src = video.currentSrc || video.src; if (!pid || !src || video.dataset.again === src) return;
+      video.dataset.again = src; const at = video.currentTime;
+      if (await renewPass()) { video.load(); if (at) video.addEventListener("loadedmetadata", () => { video.currentTime = at; }, { once: true }); }
+    });
+    video.addEventListener("loadeddata", () => { delete video.dataset.again; });
     $("#tl-del").addEventListener("click", deleteSelected);
+    $("#tl-words").addEventListener("click", () => { if (tl.sel && tl.sel.kind === "cap") editCaption(tl.sel.i); });
+    $("#ce-save").addEventListener("click", () => saveCaption($("#ce-text").value));
+    $("#ce-cancel").addEventListener("click", shutCapEdit);
+    $("#ce-heard").addEventListener("click", () => saveCaption(null));
+    $("#ce-text").addEventListener("keydown", (e) => { if (e.isComposing || e.keyCode === 229) return; if (e.key === "Enter") { e.preventDefault(); e.stopPropagation(); saveCaption($("#ce-text").value); } });
+    // while the box is open the keys belong to it: Escape shuts it, and nothing typed or pressed in it reaches the timeline's shortcuts
+    $("#cap-edit").addEventListener("keydown", (e) => { if (e.key === "Escape" && !e.isComposing) { e.preventDefault(); shutCapEdit(); } e.stopPropagation(); });
+    $("#cap-edit").addEventListener("mousedown", (e) => { if (!e.target.closest("input, button")) { e.preventDefault(); $("#ce-text").focus(); } });
+    window.addEventListener("mousedown", (e) => { if (capEditing && !e.target.closest("#cap-edit") && e.target.id !== "tl-words") shutCapEdit(); }, true);
+    window.addEventListener("resize", shutCapEdit);
     $("#tl-broll").addEventListener("click", () => addBroll(null));
+    $("#tl-speed").addEventListener("change", (e) => { const v = Number(e.target.value); e.target.blur(); setSpeed(v); });   // blur: Space, S, Delete and Cmd+Z work again at once
+    $("#tl-caps").addEventListener("click", () => decide({ noCaption: null }).then((ok) => ok && toast("Every caption is showing again.")));
+    const guide = $("#guide"), shutGuide = () => { guide.classList.add("hidden"); try { localStorage.setItem("edith-guide-seen", "1"); } catch {} };
+    $("#tl-guide").addEventListener("click", () => { guide.classList.remove("hidden"); $("#gd-close").focus(); });
+    $("#gd-close").addEventListener("click", shutGuide);
+    guide.addEventListener("click", (e) => { if (e.target === guide) shutGuide(); });
+    window.addEventListener("keydown", (e) => { if (e.key === "Escape" && !guide.classList.contains("hidden")) shutGuide(); });
     $("#tl-hidden").addEventListener("click", () => { const ids = (S && S.broll ? S.broll : []).filter((b) => b.hidden).map((b) => b.id); if (ids.length) decide({ broll: { remove: ids } }).then((ok) => ok && toast(`${ids.length} hidden shot${ids.length > 1 ? "s" : ""} removed. Undo puts ${ids.length > 1 ? "them" : "it"} back.`)); });
     $("#broll-input").addEventListener("change", () => { const f = $("#broll-input").files[0]; $("#broll-input").value = ""; if (f) addBroll(f); });
     window.addEventListener("keydown", (e) => {
-      if ($("#editor").classList.contains("hidden") || /INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName) || document.querySelector(".sheet:not(.hidden)")) return;
+      if (capEditing || $("#editor").classList.contains("hidden") || /INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName) || document.querySelector(".sheet:not(.hidden)")) return;
       if ((e.key === "Delete" || e.key === "Backspace") && tl && tl.sel) { e.preventDefault(); deleteSelected(); }
+      else if (e.key === "Enter" && tl && tl.sel && tl.sel.kind === "cap" && document.activeElement.tagName !== "BUTTON") { e.preventDefault(); editCaption(tl.sel.i); }
       else if ((e.key === "s" || e.key === "S") && !e.metaKey && !e.ctrlKey && !e.altKey) { e.preventDefault(); splitHere(); }
       else if ((e.key === "z" || e.key === "Z") && (e.metaKey || e.ctrlKey) && !e.shiftKey) { e.preventDefault(); $("#tl-undo").click(); }
     });
@@ -939,7 +1081,7 @@
       tl.v.marked = null; const from = tl.v.k, to = V.showCuts ? 0 : 1;
       await tween(520, (q) => { tl.v.k = from + (to - from) * ease(q); tl.fit(); renderTop(); }); renderTools();
     });
-    window.addEventListener("keydown", (e) => { if (e.code === "Space" && !/INPUT|SELECT|TEXTAREA|BUTTON/.test(document.activeElement.tagName) && !$("#editor").classList.contains("hidden")) { e.preventDefault(); togglePlay(); } });
+    window.addEventListener("keydown", (e) => { if (e.code === "Space" && !capEditing && !/INPUT|SELECT|TEXTAREA|BUTTON/.test(document.activeElement.tagName) && !$("#editor").classList.contains("hidden")) { e.preventDefault(); togglePlay(); } });
     requestAnimationFrame(frameLoop);
   }
 

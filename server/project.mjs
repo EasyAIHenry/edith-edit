@@ -67,6 +67,11 @@ Only \`03 Edit/decisions.json\`. It is small and safe to edit:
   \`order\` and \`trim\` when it splits; if you add a split by hand, renumber them yourself or use the app). \`trim\`: phrase id
   to \`[seconds off the start, seconds off the end]\` of the part that phrase begins or ends; a negative number opens the
   part up (3 seconds at most, never into another kept phrase).
+- \`speed\`: phrase id to how fast that phrase plays, 0.5 to 2 (leave a phrase out for normal speed). \`mute\`: phrase id
+  to \`true\` when its voice is switched off (the picture stays). \`noCaption\`: the numbers of the heard words (their
+  place in the \`words\` list of \`02 Transcript/lines.json\`) whose caption was deleted. \`captionText\`: heard word
+  number to the words to show there instead (one caption only; \`""\` shows nothing). Use \`wordFixes\` for a word that
+  is wrong everywhere.
 - \`broll\` (shots laid over the voice): a list of \`{ "id": "b1", "file": "name.mp4", "at": 12.4, "dur": 3, "from": 0 }\`.
   \`file\` is a clip the user added with "Add b-roll" (it is in \`09 B-roll\`); \`at\` is the moment of the footage, in
   seconds, the shot starts on; \`dur\` is how long it shows; \`from\` is where in the b-roll clip it starts. Picture only.
@@ -224,6 +229,16 @@ export function soundAndLook(o = {}) {
   if (typeof o.musicLevel === "number" && Number.isFinite(o.musicLevel)) out.musicLevel = Math.max(-12, Math.min(6, o.musicLevel));
   return out;
 }
+/** Caption words typed by a person or an assistant: one line, no control characters, single spaces. */
+export const tidyCaption = (v) => String(v).replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, " ").trim().replace(/\s+/g, " ");
+// A font list a canvas always accepts: every family in quotes (a name such as Baloo 2 is not valid bare, and a font the
+// canvas cannot read leaves the captions at 10 pixels), the general ones (sans-serif...) bare, empty entries dropped.
+const GENERIC = new Set(["serif", "sans-serif", "monospace", "cursive", "fantasy", "system-ui", "ui-serif", "ui-sans-serif", "ui-monospace", "ui-rounded"]);
+export function fontList(v) {
+  const names = String(v).split(",").map((x) => x.trim().replace(/^["']+|["']+$/g, "").replace(/["']/g, "").trim()).filter(Boolean).slice(0, 6);
+  return names.length ? names.map((n) => (GENERIC.has(n.toLowerCase()) ? n.toLowerCase() : `"${n}"`)).join(", ") : "";
+}
+export const MAX_CAPTION = 60;                        // characters in one caption (more would not fit two lines of the frame)
 const STYLE_KEYS = { font: "string", weight: "number", size: "number", fill: "color", active: "color", stroke: "color", strokeW: "number", upper: "boolean", y: "number", box: "color" };
 const STYLE_RANGE = { weight: [100, 900], size: [30, 200], strokeW: [0, 40], y: [0.15, 0.9] };
 /** decisions.json is meant to be edited by hand and by AI assistants, so nothing in it is trusted: wrong types are dropped. */
@@ -244,7 +259,7 @@ export function cleanDecisions(d) {
     if (type === "number" && typeof v === "number" && Number.isFinite(v)) style[k] = Math.max(STYLE_RANGE[k][0], Math.min(STYLE_RANGE[k][1], v));
     else if (type === "boolean" && typeof v === "boolean") style[k] = v;
     else if (type === "color" && typeof v === "string" && /^#[0-9a-fA-F]{3,8}$/.test(v)) style[k] = v;
-    else if (type === "string" && typeof v === "string" && /^[\w ,"'-]{1,120}$/.test(v)) style[k] = v;
+    else if (type === "string" && typeof v === "string" && /^[\w ,"'-]{1,120}$/.test(v)) { const f = fontList(v); if (f) style[k] = f; }
   }
   if (Object.keys(style).length) out.captionStyleCustom = style;
   // the order the phrases play in: a list of phrase ids. Whether it fits the phrases is checked where it is used (playOrder).
@@ -262,6 +277,19 @@ export function cleanDecisions(d) {
     if (Math.abs(a) >= 0.005 || Math.abs(b) >= 0.005) trim[k] = [a, b];
   }
   if (Object.keys(trim).length) out.trim = trim;
+  // speed: phrase id -> how fast it plays (0.5 to 2). mute: phrase id -> true when its voice is switched off.
+  // noCaption: the heard words (by their number in the transcript) whose caption the user deleted.
+  const speed = {}, mute = {};
+  for (const [k, v] of Object.entries(obj(obj(d).speed)).slice(0, 20000)) if (/^\d{1,6}$/.test(k) && fin(v) && v >= 0.5 && v <= 2 && Math.abs(v - 1) >= 0.005) speed[k] = Math.round(v * 100) / 100;
+  for (const [k, v] of Object.entries(obj(obj(d).mute)).slice(0, 20000)) if (/^\d{1,6}$/.test(k) && v === true) mute[k] = true;
+  if (Object.keys(speed).length) out.speed = speed;
+  if (Object.keys(mute).length) out.mute = mute;
+  const noCap = Array.isArray(obj(d).noCaption) ? [...new Set(obj(d).noCaption.filter((v) => Number.isInteger(v) && v >= 0 && v < 10000000))].sort((a, b) => a - b).slice(0, 100000) : [];
+  if (noCap.length) out.noCaption = noCap;
+  // captionText: heard word (by its number in the transcript) -> the words to show there instead ("" = nothing).
+  const capText = {};
+  for (const [k, v] of Object.entries(obj(obj(d).captionText)).slice(0, 20000)) if (/^\d{1,7}$/.test(k) && typeof v === "string") capText[Number(k)] = tidyCaption(v).slice(0, 80);
+  if (Object.keys(capText).length) out.captionText = capText;
   // b-roll: shots laid over the voice. file = a name inside "09 B-roll" (never a path), at = the moment of the footage it
   // starts on, dur = how long it shows, from = where in the b-roll file it starts.
   const broll = [], seen = new Set();
