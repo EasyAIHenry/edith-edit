@@ -89,6 +89,12 @@ Check it works: `npm test` (tests on invented content, no footage needed).
 | Voice levelled and exported | Two-pass loudness to -14 LUFS, kept parts joined with a slight punch-in on alternate cuts, fitted to 9:16 at the size you pick (1080x1920 by default), flat (log) colour corrected, captions burned in. The colour correction is gentle and has hard caps: blacks are deepened, contrast is opened (at most 1.6x), colour is raised (at most 2x) and brights are rolled off instead of clipped. Hue is never touched, and the corrected frames are measured to make sure the picture is not darker than the footage. The preview gets the same correction, so it matches the export. Switch it off with Colour: Leave as filmed. Only the kept parts are decoded, so a long take does not make a slow export. An `.srt` caption file is saved next to the video. |
 | Checked before you see it | Reads the finished file back: right size and length, loudness, longest pause left, and the whole cut transcribed again and compared with the plan word for word. When colour was corrected, six moments of the finished video are measured against the same moments of the footage: more contrast, more colour, not darker. | With sound: how much room noise the clean-up took out (measured on your own pauses and phrases), how far the music sits under your voice, and that every effect was placed and none peaks above -11 dB.
 
+## Moving parts around, and adding more footage
+
+The edit starts in the order you filmed it. To change that, drag a part on the timeline (the V1 row) to where it should play and let go. The preview, the captions, the transcript and the export all follow the new order. "Undo" steps back one change, and "Back to filmed order" puts everything back as it was filmed. Nothing is re-rendered until you export.
+
+"Add footage" brings another take into a video that is already edited. Only the new clip is listened to; it is cut by the same rules and put at the end of the timeline, where you can drag its parts into place. Your cuts and moves stay as they were. A clip needs someone talking in it: one with no speech is refused and the project is left untouched. The same cut rules then run over old and new together, so a line that is read again straight after the old footage ends can replace the read before it; a retake of something from much earlier is yours to cut.
+
 ## Export settings
 
 Under EXPORT you choose how the finished file is made. The video is always 9:16.
@@ -154,6 +160,7 @@ There are two ways, and both use the AI plan you already pay for, inside that co
 | `get_status` | Length of the edit, whether a job is running, the last export and its checks |
 | `set_lines` | Cut or keep phrases by number |
 | `set_look` | Pace, captions on or off, caption look, punch in, colour, Careful or Bold, caption spelling |
+| `move_phrases` | Changes the order the edit plays in: moves phrases to just before another one or to the end, or puts everything back as filmed |
 | `undo_last_change` | Puts the last change back (there is also an "Undo last change" button in the panel) |
 | `export_video` | Starts an export |
 
@@ -167,7 +174,8 @@ How it works: the app opens a private door, a socket file in `~/.edith-edit` tha
 
 - Sound in the preview. Music, effects and the cleaned voice are heard in the finished video; the preview plays your voice as recorded.
 - Echo removal. The clean-up turns steady room noise down; it does not take the room's echo out of your voice.
-- B-roll, titles, covers.
+- B-roll (a shot laid over your voice), titles, covers. A clip with no speech cannot be added yet.
+- Taking an added clip out again: cut its lines instead. Moving parts by touch on a phone or tablet: use a mouse or trackpad.
 - Framing by face. It fills 9:16 from the centre, leaning to the top.
 - Judging meaning by itself. A retake that is worded quite differently, or a sentence that makes no sense, is marked "check" or missed. A connected Claude or ChatGPT does this part (see above).
 - Windows. A packaged, signed download.

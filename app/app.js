@@ -206,9 +206,9 @@
 
   function openProject(id) {
     pid = id; S = null; chain = Promise.resolve();
-    Object.assign(V, { live: false, replay: false, done: new Set(), active: null, shown: null, showCuts: false, mode: "edit", checksShown: 0, folds: new Set() });
+    Object.assign(V, { live: false, replay: false, adding: false, ended: false, done: new Set(), active: null, shown: null, showCuts: false, mode: "edit", checksShown: 0, folds: new Set() });
     $("#home").classList.add("hidden"); $("#editor").classList.remove("hidden");
-    if (!tl) { tl = new EdithTimeline($("#tl")); tl.onSeek = seek; tl.onCut = toggleCut; }
+    if (!tl) { tl = new EdithTimeline($("#tl")); tl.onSeek = seek; tl.onCut = toggleCut; tl.onMove = movePart; }
     hideCursors();
     if (es) es.close();
     es = new EventSource(`/api/projects/${enc(id)}/events`);
@@ -236,12 +236,18 @@
       case "edit": if (V.live && !V.replay && !V.done.has("captions")) act(animEdit); else if (!V.replay) applyEdit(); break;
       case "proxy":
         // the colour was switched: the old preview stays on screen while the new one is made, so say what is happening once
-        if (S.proxy.updating && !V.proxyNote) toast("Updating the preview with the new colour…");
+        if (S.proxy.updating && !V.proxyNote && !S.running) toast("Updating the preview…");
         V.proxyNote = !!S.proxy.updating; updateStage(); break;
       case "filmstrip": loadStrip(); break;
       case "export": renderExport(); showExport(); break;
       case "exported": act(animExported); break;
       case "external": toast("Updated from the project folder."); break;
+      case "adding": V.adding = true; renderExport(); renderInfo(); break;
+      case "extended":                                        // more footage was listened to: it is on the end of the timeline now
+        tl.set({ total: S.total, peaks: S.peaks }); renderTranscript(); renderTop();
+        toast(`${e.added.length > 1 ? `${e.added.length} clips` : e.added[0]} added: ${e.phrases} new phrase${e.phrases === 1 ? "" : "s"}, at the end. Drag a part on the timeline to move it.`); break;
+      case "note": toast(e.text, !!e.bad); renderPlan(); break;
+      case "idle": V.adding = false; renderExport(); renderInfo(); break;
       case "assistants": if (connect) { connect.connected = e.names; renderAi(false); } break;
       case "agent": showAgent(e); break;
       case "error": toast(S.error, true); break;
@@ -254,6 +260,7 @@
     tl.set({ total: S.total || 0, fps: fpsNum(), peaks: S.peaks, edit: S.edit, captions: S.captions, sound: S.sound, strip: null });
     if (S.edit) { Object.assign(tl.v, { k: 1, rawIn: 1, wave: 1, marked: null, caps: Infinity, music: 1, fx: Infinity }); V.shown = null; V.done = new Set(["organise", "listen", "deadair", "retakes", "captions", "sound"]); V.checksShown = 99; }
     else { Object.assign(tl.v, { k: 0, rawIn: S.total ? 1 : 0, wave: S.peaks ? 1 : 0, marked: new Set(), caps: 0 }); V.shown = new Set(); }
+    V.adding = !!S.running && !!S.edit;                  // opened while footage is being added: it shows as busy until that is done
     tl.fit(); loadStrip(); renderAll(); updateStage();
     if (!S.running && !S.atoms.length && S.project.sources.length && !S.error) api(`/api/projects/${enc(pid)}/run`, { method: "POST" }).catch((e) => toast(e.message, true));
   }
@@ -277,8 +284,16 @@
   }
   function renderInfo() {
     const el = $("#tl-info");
-    if (!S || !S.edit) { el.textContent = S && S.total ? "Raw footage" : ""; return; }
-    el.textContent = `${S.edit.segments.length} kept parts · ${S.edit.cuts.length} cuts · ${clock(S.total - S.edit.duration)} taken out. Click a struck-out line to bring it back.`;
+    if (!S || !S.edit) { el.textContent = S && S.total ? "Raw footage" : ""; $("#tl-order").classList.add("hidden"); return; }
+    el.textContent = V.adding ? "Edith is working on the footage…" : `${S.edit.segments.length} kept parts · ${S.edit.cuts.length} cuts · ${clock(S.total - S.edit.duration)} taken out${S.edit.reordered ? " · parts moved" : ""}. Drag a part to move it.`;
+    $("#tl-order").classList.toggle("hidden", !S.edit.reordered);
+  }
+  /** A part was dragged on the timeline: `from` and `to` are places in the edit (to = the part it should play just before; past the end = last). */
+  function movePart(from, to) {
+    if (!S || !S.edit || V.adding || V.live) return;
+    const segs = S.edit.segments, part = segs[from]; if (!part) return;
+    video.pause();
+    decide({ move: { atoms: part.atoms, before: to < segs.length ? segs[to].atoms[0] : null } }).then(() => toast(`Part ${from + 1} moved${to >= segs.length ? " to the end" : to === 0 ? " to the start" : ""}. Undo puts it back.`));
   }
   function renderExport() {
     const b = $("#export"), fill = b.firstElementChild, label = b.lastElementChild, ex = S ? S.export : { status: "none" };
@@ -316,8 +331,19 @@
       for (const l of S.heard) body.append(h("div", { class: "t-line heard" }, l.text));
       return;
     }
-    const rows = [];
-    for (const line of S.lines) {
+    const rows = [], moved = V.shown === null && S.edit && S.edit.reordered;
+    // parts were moved: a line whose halves now play in different places is shown as two lines, each where it is heard
+    const pieces = (line) => {
+      if (!moved) return [line];
+      const out = [[]]; let lastE = null, lastT = 0;
+      for (const id of line.atoms) {
+        const a = S.atoms[id], e = a && a.text && !atomState(a).cut ? tl.rawToEdit(a.t0 + 0.001) : null;
+        if (e != null && lastE != null && (e < lastE - 0.01 || e - lastE > a.t0 - lastT + 0.3)) out.push([]);
+        out[out.length - 1].push(id); if (e != null) { lastE = e; lastT = a.t0; }
+      }
+      return out.filter((x) => x.length).map((atoms, k) => ({ id: `${line.id}.${k}`, atoms, t0: S.atoms[atoms[0]].t0 }));
+    };
+    for (const line of S.lines.flatMap(pieces)) {
       const row = h("div", { class: "t-line" }, h("span", { class: "t-time", onclick: () => seek(line.t0) }, clock(line.t0)));
       row.dataset.t = line.t0;
       let prevKind = null, any = false, allCut = true; const kinds = new Set();
@@ -334,6 +360,15 @@
     }
     // while the cuts are still being shown one by one, everything stays open
     const fold = V.shown === null;
+    // parts were moved: the lines are listed in the order they are heard. A line that is cut stays under the kept line filmed before it.
+    if (moved) {
+      let carry = -1;
+      rows.forEach((r, i) => {
+        let k = Infinity; for (const id of r.line.atoms) { const a = S.atoms[id]; if (a && a.text && !atomState(a).cut) k = Math.min(k, tl.rawToEdit(a.t0 + 0.001)); }
+        if (k === Infinity) k = carry; else carry = k; r.key = k; r.i = i;
+      });
+      rows.sort((a, b) => a.key - b.key || a.i - b.i);
+    }
     for (let i = 0; i < rows.length; i++) {
       if (!fold || !rows[i].allCut) { body.append(rows[i].row); continue; }
       let j = i; const kinds = new Set(); while (j < rows.length && rows[j].allCut) { for (const k of rows[j].kinds) kinds.add(k); j++; }
@@ -372,7 +407,7 @@
   function applyEdit() {
     tl.set({ edit: S.edit, captions: S.captions, sound: S.sound });
     Object.assign(tl.v, { marked: null, caps: Infinity, rawIn: 1, wave: 1, music: 1, fx: Infinity }); if (!V.showCuts) tl.v.k = 1;
-    V.shown = null; tl.fit();
+    V.shown = null; tl.fit(); playSeg = -1; V.ended = false;
     const top = $("#t-body").scrollTop; renderTranscript(); $("#t-body").scrollTop = top;
     renderTop(); renderPlan(); renderOptions(); renderExport(); renderInfo();
   }
@@ -638,9 +673,44 @@
     act(async () => { if (["done", "stale"].includes(S.export.status) && (S.export.checks || []).length) await animExported(); else { V.live = false; renderPlan(); renderExport(); } V.replay = false; });
   }
 
+  // ---------------------------------------------------------------- more footage for this video
+  const canAdd = () => { if (!S || !S.edit || V.live) { toast("Wait until the edit has finished, then add footage."); return false; } if (V.adding || S.export.status === "working") { toast("Edith is still working. Add footage when it has finished."); return false; } return true; };
+  async function addMore() {
+    if (!canAdd()) return;
+    if (away) return $("#more-input").click();                                   // on another device: this browser's chooser, then the clip is copied over
+    let paths; try { paths = (await api("/api/pick", { method: "POST" })).paths; } catch { return $("#more-input").click(); }
+    if (!paths.length) return;
+    try {
+      const r = await api(`/api/projects/${enc(pid)}/footage`, { method: "POST", body: { paths } });
+      if (r.problems.length) toast(r.problems[0], true);
+      if (r.added) { await api(`/api/projects/${enc(pid)}/extend`, { method: "POST" }); toast("Listening to the new footage…"); }
+    } catch (e) { toast(e.message, true); }
+  }
+  /** Clips chosen in this browser: copied into the project one by one, then listened to. */
+  async function sendMore(files) {
+    if (!canAdd()) return;
+    const good = files.filter((f) => VIDEO.test(f.name));
+    if (!good.length) return toast(`Edith reads ${KINDS}.`, true);
+    let sent = 0, problem = null;
+    for (const [i, f] of good.entries()) {
+      try { await upload(pid, { name: f.name, file: f }, (how) => { const t = $("#toast"); t.textContent = `Copying ${good.length > 1 ? `clip ${i + 1} of ${good.length}` : f.name} in: ${how}`; t.className = "toast"; clearTimeout(toastTimer); }); sent++; }
+      catch (e) { problem = e.message; break; }
+    }
+    if (problem) toast(problem, true);
+    if (!sent) return;
+    // whatever arrived is put into the edit. If an export started meanwhile, wait for it rather than leave the clip lying there.
+    for (let tries = 0; tries < 200; tries++) {
+      const r = await fetch(`/api/projects/${enc(pid)}/extend`, { method: "POST" });
+      if (r.ok) { if (!problem) toast("Listening to the new footage…"); return; }
+      if (r.status !== 409) { const j = await r.json().catch(() => ({})); return toast(j.error || "The new footage could not be added.", true); }
+      if (tries === 0) toast("The new footage is added as soon as Edith has finished what it is doing.");
+      await sleep(3000);
+    }
+  }
+
   // ---------------------------------------------------------------- preview player
   const video = $("#video"), cc = $("#capcanvas"), cctx = cc.getContext("2d");
-  let nowAtom = -1;
+  let nowAtom = -1, playSeg = -1;                       // playSeg: the part of the edit that is playing (its place in the edit), -1 = not known
   function currentSrc() {
     if (!S) return "";
     if (V.mode === "final" && S.export.file) return `/media/${enc(pid)}/export/${enc(S.export.file)}`;
@@ -660,6 +730,7 @@
     if (!S.edit.segments.some((x) => f >= x.f0 && f < x.f1) && S.edit.segments.length) video.currentTime = S.edit.segments[0].f0 / fps + 0.004;
   }
   video.addEventListener("loadedmetadata", parkOnEdit);
+  video.addEventListener("ended", () => { if (V.mode === "edit") V.ended = true; });       // the preview ran out under the last part: Play starts the edit again
   function setMode(mode, play) {
     V.mode = mode; for (const b of $("#tabs").children) b.classList.toggle("on", b.dataset.v === mode);
     updateStage(); if (play) { video.currentTime = 0; video.play().catch(() => {}); }
@@ -668,14 +739,15 @@
     if (!S) return;
     if (V.mode === "final") { video.currentTime = tl.rawToEdit(raw); return; }
     if (video.dataset.src) video.currentTime = clamp(raw, 0, Math.max(0, S.total - 0.05));
-    tl.v.play = raw; tl.touch();
+    playSeg = -1; V.ended = false; tl.v.play = raw; tl.touch();
   }
   function togglePlay() {
     if (!video.dataset.src) return;
     if (!video.paused) return video.pause();
     if (V.mode === "edit" && S.edit && S.edit.segments.length) {
       const fps = fpsNum(), f = video.currentTime * fps, last = S.edit.segments.at(-1);
-      if (f >= last.f1 - 1) video.currentTime = S.edit.segments[0].f0 / fps;
+      if (V.ended || (!S.edit.reordered && f >= last.f1 - 1)) video.currentTime = S.edit.segments[0].f0 / fps;       // it had played to the end: start again
+      playSeg = -1; V.ended = false;
     }
     video.play().catch(() => {});
   }
@@ -695,9 +767,19 @@
     const segs = S.edit.segments, f = t * fps;
     let si = -1, acc = 0, ef = null;
     for (let i = 0; i < segs.length; i++) { if (f >= segs[i].f0 - 0.01 && f < segs[i].f1 - 0.02) { si = i; ef = acc + (f - segs[i].f0); break; } acc += segs[i].f1 - segs[i].f0; }
-    if (si < 0 && !video.paused && !video.seeking) {                      // inside a cut while playing: hop to the next kept part
-      const nx = segs.find((s) => s.f0 > f - 0.5);
-      if (nx) video.currentTime = nx.f0 / fps + 0.004; else video.pause();
+    if (video.paused) playSeg = -1;
+    else if (!video.seeking) {
+      if (playSeg >= 0 && playSeg < segs.length) {
+        if (si !== playSeg) {                                              // the part that was playing has ended: on to the one that plays next
+          const nx = playSeg + 1;
+          if (nx >= segs.length) { video.pause(); playSeg = -1; V.ended = true; }
+          else { if (si !== nx) { video.currentTime = segs[nx].f0 / fps + 0.004; si = -1; ef = null; } playSeg = nx; }
+        }
+      } else if (si >= 0) playSeg = si;
+      else {                                                               // started inside a cut: go to the next kept part that was filmed after it
+        let nx = -1; for (let i = 0; i < segs.length; i++) if (segs[i].f0 > f - 0.5 && (nx < 0 || segs[i].f0 < segs[nx].f0)) nx = i;
+        if (nx >= 0) { video.currentTime = segs[nx].f0 / fps + 0.004; playSeg = nx; } else { video.pause(); V.ended = true; }
+      }
     }
     video.style.transform = si >= 0 && segs[si].zoom > 1 ? `scale(${segs[si].zoom})` : "";
     if (ef != null && S.captions.length && tl.v.caps > 0) {
@@ -741,6 +823,10 @@
     sheet.addEventListener("click", (e) => { if (e.target === sheet) shut(); });
     window.addEventListener("keydown", (e) => { if (e.key === "Escape" && !sheet.classList.contains("hidden")) shut(); });
     $("#tl-replay").addEventListener("click", replay);
+    $("#tl-order").addEventListener("click", () => { if (S && S.edit && S.edit.reordered) decide({ order: null }).then(() => toast("Every part is back in the order it was filmed.")); });
+    $("#tl-undo").addEventListener("click", () => { if (S && S.edit) api(`/api/projects/${enc(pid)}/undo`, { method: "POST" }).then((r) => toast(r.ok ? "Last change undone." : "Nothing to undo."), (e) => toast(e.message, true)); });
+    $("#tl-add").addEventListener("click", addMore);
+    $("#more-input").addEventListener("change", () => { const list = [...$("#more-input").files]; $("#more-input").value = ""; if (list.length) sendMore(list); });
     $("#tl-fit").addEventListener("click", () => tl.fit());
     $("#tl-in").addEventListener("click", () => tl.zoomAt(tl.W / 2, 1.5));
     $("#tl-out").addEventListener("click", () => tl.zoomAt(tl.W / 2, 1 / 1.5));

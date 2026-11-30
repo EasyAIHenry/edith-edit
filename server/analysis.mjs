@@ -601,16 +601,47 @@ export const isKept = (a, decisions = {}) => {
 
 // ---------------------------------------------------------------- lines (for the transcript panel)
 
-export function buildLines(atoms, words) {
+/** bounds: where one clip ends and the next begins (raw seconds). A line never runs from one clip into the next. */
+export function buildLines(atoms, words, bounds = []) {
   const lines = []; let cur = null;
   for (const a of atoms) {
     const lastWord = a.words.length ? words[a.words[a.words.length - 1]].w : "";
-    const gap = cur ? a.t0 - atoms[cur.atoms[cur.atoms.length - 1]].t1 : 0;
-    if (!cur || cur.closed || gap > 0.9) { cur = { id: lines.length, atoms: [], closed: false }; lines.push(cur); }
+    const prevEnd = cur ? atoms[cur.atoms[cur.atoms.length - 1]].t1 : 0, gap = cur ? a.t0 - prevEnd : 0;
+    if (!cur || cur.closed || gap > 0.9 || bounds.some((b) => b > prevEnd - 0.05 && b <= a.t0 + 0.05)) { cur = { id: lines.length, atoms: [], closed: false }; lines.push(cur); }
     cur.atoms.push(a.id);
     if (/[.?!]["')]?$/.test(lastWord)) cur.closed = true;
   }
   return lines.map((l) => ({ id: l.id, atoms: l.atoms, t0: atoms[l.atoms[0]].t0, t1: atoms[l.atoms[l.atoms.length - 1]].t1 }));
+}
+
+// ---------------------------------------------------------------- the order the phrases play in
+
+/**
+ * PURE. The order the user gave the phrases (a list of phrase ids, first to last), made to fit `n` phrases, or null when
+ * there is none, it is the order they were filmed in, or it cannot be used. A list made before more footage was added is
+ * shorter than n: the newer phrases follow it, in the order they were filmed.
+ */
+export function playOrder(order, n) {
+  if (!Array.isArray(order) || !order.length || order.length > n) return null;
+  const m = order.length, seen = new Uint8Array(m); let moved = false;
+  for (let i = 0; i < m; i++) { const v = order[i]; if (!Number.isInteger(v) || v < 0 || v >= m || seen[v]) return null; seen[v] = 1; if (v !== i) moved = true; }
+  if (!moved) return null;
+  if (m === n) return order;
+  const full = order.slice(); for (let i = m; i < n; i++) full.push(i);
+  return full;
+}
+
+/**
+ * PURE. Move some phrases (ids) so they play just before phrase `before` (null = at the very end). The moved phrases keep
+ * the order they had among themselves. Returns the whole new order, a list of all n ids.
+ */
+export function moveInOrder(order, n, ids, before = null) {
+  const cur = playOrder(order, n) || Array.from({ length: n }, (_, i) => i), pick = new Set(ids);
+  const rest = cur.filter((i) => !pick.has(i)), moved = cur.filter((i) => pick.has(i));
+  const at = before == null ? rest.length : rest.indexOf(before);
+  if (at < 0 || !moved.length) return cur;                 // "before" is one of the moved phrases, or nothing to move: leave it
+  rest.splice(at, 0, ...moved);
+  return rest;
 }
 
 // ---------------------------------------------------------------- the edit (kept segments)
@@ -628,7 +659,8 @@ export const PACING = {
 export function buildEdit(atoms, words, opts) {
   const fps = opts.fps, total = opts.total, P = PACING[opts.pacing] ?? PACING.tight, decisions = opts.decisions ?? {};
   const bounds = opts.bounds ?? [];                       // clip boundaries in raw seconds: a segment never spans two clips
-  const kept = atoms.filter((a) => isKept(a, decisions));
+  const order = playOrder(opts.order, atoms.length);      // null = the order they were filmed in
+  const kept = (order ? order.map((i) => atoms[i]) : atoms).filter((a) => isKept(a, decisions));
   const F = (t) => Math.round(t * fps);
   const spans = [];
   for (const a of kept) {
@@ -643,15 +675,23 @@ export function buildEdit(atoms, words, opts) {
     if (last && adjacent && !crossesClip && a.t0 - lastAtom.t1 <= P.keepPause) { last.t1 = s.t1; last.atoms.push(a.id); }
     else spans.push(s);
   }
-  if (spans.length) spans[spans.length - 1].t1 = Math.min(total, atoms[spans[spans.length - 1].atoms.at(-1)].t1 + P.endTail);
-  const segments = [];
-  for (const s of spans) {
-    let f0 = Math.max(0, F(s.t0)), f1 = Math.min(F(total), Math.max(F(s.t1), f0 + 2));
-    const last = segments[segments.length - 1];
-    if (last && f0 < last.f1) f0 = last.f1;
-    if (f1 - f0 < 2) continue;
-    segments.push({ f0, f1, atoms: s.atoms });
+  if (spans.length) {
+    const end = spans[spans.length - 1], a = atoms[end.atoms.at(-1)], after = atoms[a.id + 1];
+    // the last part breathes out a little longer. When parts were moved, something else was filmed straight after it
+    // (a phrase that plays elsewhere, or a sound that was cut): the tail stops half way to it.
+    end.t1 = Math.max(end.t1, Math.min(total, a.t1 + P.endTail, order && after ? (a.t1 + after.t0) / 2 : total));
   }
+  // frames. Two kept parts never share a frame of footage: that is settled in the order they were filmed, whatever order they play in.
+  const cand = spans.map((s) => { const f0 = Math.max(0, F(s.t0)); return { f0, f1: Math.min(F(total), Math.max(F(s.t1), f0 + 2)), atoms: s.atoms }; });
+  const filmed = order ? [...cand].sort((x, y) => x.f0 - y.f0) : cand;
+  let lastF1 = null;
+  for (const c of filmed) {
+    if (lastF1 != null && c.f0 < lastF1) c.f0 = lastF1;
+    if (c.f1 - c.f0 < 2) { c.drop = true; continue; }
+    lastF1 = c.f1;
+  }
+  const segments = cand.filter((c) => !c.drop).map((c) => ({ f0: c.f0, f1: c.f1, atoms: c.atoms }));
+  const inFilmOrder = order ? [...segments].sort((x, y) => x.f0 - y.f0) : segments;
   // jump cuts get an alternating punch-in so the picture does not twitch
   segments.forEach((s, i) => { s.zoom = opts.punchIn !== false && i % 2 === 1 ? 1.07 : 1; });
 
@@ -664,7 +704,7 @@ export function buildEdit(atoms, words, opts) {
     const kind = order.find((k) => kinds.includes(k)) ?? (pos === "start" ? "lead-in" : pos === "end" ? "tail" : "dead air");
     return { t0: +t0.toFixed(3), t1: +t1.toFixed(3), kind, atoms: inside.map((a) => a.id) };
   };
-  segments.forEach((s, i) => {
+  inFilmOrder.forEach((s, i) => {
     const a = cursor / fps, b = s.f0 / fps;
     if (b - a > 0.001) cuts.push(describe(a, b, i === 0 ? "start" : "mid"));
     cursor = s.f1;
@@ -672,7 +712,7 @@ export function buildEdit(atoms, words, opts) {
   if (total - cursor / fps > 0.02) cuts.push(describe(cursor / fps, total, "end"));
 
   const frames = segments.reduce((n, s) => n + (s.f1 - s.f0), 0);
-  return { fps, segments, cuts, frames, duration: frames / fps, rawDuration: total };
+  return { fps, segments, cuts, frames, duration: frames / fps, rawDuration: total, ...(order ? { reordered: true } : {}) };
 }
 
 /** raw seconds -> edit seconds (null if that moment was cut). */
@@ -680,8 +720,7 @@ export function rawToEdit(segments, fps, t) {
   let acc = 0;
   for (const s of segments) {
     const a = s.f0 / fps, b = s.f1 / fps;
-    if (t < a) return null;
-    if (t < b) return acc + (t - a);
+    if (t >= a && t < b) return acc + (t - a);
     acc += b - a;
   }
   return null;
@@ -725,6 +764,7 @@ export function buildCaptions(atoms, words, edit, opts = {}) {
       live.push({ text: fix(display[wi]), e0, e1: e1 ?? e0 + 0.3, atom: a.id, seg });
     }
   }
+  if (edit.reordered) live.sort((x, y) => x.e0 - y.e0);              // parts were moved: the words go in the order they are heard
   // phrases end at punctuation or when the speaker stops (a new segment)
   const phrases = []; let cur = [];
   live.forEach((w, i) => {
@@ -758,6 +798,19 @@ export function buildCaptions(atoms, words, edit, opts = {}) {
     if (c.f1 <= c.f0 + 2) c.f1 = next ? next.f0 : c.f0 + hold;
   });
   return caps.filter((c) => c.text.trim() && c.f1 > c.f0);
+}
+
+/** The kept phrases in the order they are heard in the edit, each with its place in it: [{ a, e0, e1 }] (edit seconds). */
+export function keptInPlayOrder(atoms, decisions, edit) {
+  const out = [];
+  for (const a of atoms) {
+    if (!isKept(a, decisions)) continue;
+    let e0 = rawToEdit(edit.segments, edit.fps, a.t0 + 0.001), e1 = rawToEdit(edit.segments, edit.fps, a.t1 - 0.001);
+    // moved parts: a phrase whose very first or last frame was trimmed still has its place, taken from its middle
+    if (edit.reordered && (e0 == null || e1 == null)) { const mid = rawToEdit(edit.segments, edit.fps, (a.t0 + a.t1) / 2); e0 ??= mid; e1 ??= mid; }
+    if (e0 != null && e1 != null) out.push({ a, e0, e1 });
+  }
+  return edit.reordered ? out.sort((x, y) => x.e0 - y.e0) : out;
 }
 
 export function toSrt(caps, fps) {

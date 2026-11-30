@@ -142,6 +142,8 @@ async function api(req, res, url) {
   const id = parts[2], action = parts[3] || "";
 
   if (req.method === "PUT" && action === "footage") {                                // a clip dragged into the window
+    const open = () => (sessions.has(id) ? sessions.get(id) : null);
+    if (open() && (open().running || open().exporting)) return json(res, 409, { error: "Still working on the last one. Add the clip when it has finished." });
     const project = loadProject(id);
     if (Number(req.headers["content-length"] || 0) > MAX_UPLOAD) return json(res, 413, { error: "That clip is too big to copy in. Use Choose files instead, which leaves it where it is." });
     const { name, dest, stream } = footageWriteStream(project, url.searchParams.get("name") || "clip.mp4");
@@ -157,9 +159,9 @@ async function api(req, res, url) {
       if (/ENOSPC/.test(e.code || e.message)) throw new Error("The drive with your projects is full. Free some space and try again.");
       throw e;
     });
-    project.sources.push({ name, path: dest, original: null, stored: "copied" });
-    saveProject(project);
-    if (sessions.has(id)) sessions.get(id).project.sources = project.sources;
+    // the copy may have taken minutes: the clip is added to the project as it is NOW, never to the copy read before the upload
+    const entry = { name, path: dest, original: null, stored: "copied" }, live = open() ? open().project : loadProject(id);
+    live.sources.push(entry); saveProject(live);
     return json(res, 200, { name });
   }
   if (req.method === "PUT" && action === "sound") {                                  // a music or sound-effect file of the user's own
@@ -182,6 +184,21 @@ async function api(req, res, url) {
     return json(res, 200, { name, kind });
   }
   const s = session(id);
+  const busy = () => json(res, 409, { error: "Still working on the last one." });
+  if (req.method === "POST" && action === "footage") {                               // more clips for this video, named by where they are on this Mac
+    if (req.edithRemote) return onThisMac();
+    if (s.running || s.exporting) return busy();
+    const body = await readBody(req), problems = [];
+    for (const p of (Array.isArray(body.paths) ? body.paths : []).slice(0, 50)) { try { await addFootage(s.project, String(p), body.copy ? "copy" : "auto"); } catch (e) { problems.push(e.message); } }
+    saveProject(s.project);
+    return json(res, 200, { problems, added: s.project.sources.filter((x) => x.offset == null).length });
+  }
+  if (req.method === "POST" && action === "extend") {                                // listen to the clips that were just added and put them in the edit
+    if (s.running || s.exporting) return busy();
+    if (!s.project.sources.some((x) => x.offset == null)) return json(res, 400, { error: "There is no new clip to add." });
+    s.extend().catch((e) => s.send("note", {}, { text: e.message, bad: true }));
+    return json(res, 200, { ok: true });
+  }
   if (req.method === "GET" && action === "state") return json(res, 200, s.snapshot());
   if (req.method === "GET" && action === "events") {
     res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-store", Connection: "keep-alive" });

@@ -12,7 +12,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
-import { isKept, fmt } from "./analysis.mjs";
+import { isKept, fmt, keptInPlayOrder } from "./analysis.mjs";
 import { readDecisions, soundAndLook, DEFAULTS } from "./project.mjs";
 import { listLooks } from "./looks.mjs";
 
@@ -62,12 +62,15 @@ export function startAgentDoor({ dir = AGENT_DIR, getSession, listProjects, onAc
       const s = project(id), d = readDecisions(s.project).lines, phrases = s.s.atoms.filter((a) => a.text);
       if (!phrases.length) refuse("This project has no transcript yet. It may still be listening; call get_status.");
       const pages = Math.max(1, Math.ceil(phrases.length / PAGE)), p = Math.min(pages, Math.max(1, Number(page) || 1));
+      // when parts were moved, each kept phrase says where it now plays (1 = first)
+      const moved = s.s.edit && s.s.edit.reordered ? new Map(keptInPlayOrder(s.s.atoms, d, s.s.edit).map((x, i) => [x.a.id, i + 1])) : null;
       const rows = phrases.slice((p - 1) * PAGE, p * PAGE).map((a, i, arr) => {
         const prev = i > 0 ? arr[i - 1] : null, kept = isKept(a, d);
         const row = { id: a.id, at: fmt(a.t0), text: tidy(a.text), state: kept ? "kept" : "cut" };
         if (prev && a.t0 - prev.t1 >= 1.5) row.pause_before = `${(a.t0 - prev.t1).toFixed(1)} s`;
         if (!kept) row.why = d[a.id] === "cut" ? "cut by the user or an assistant" : tidy(a.auto ? `${a.auto.kind}: ${a.auto.why}` : "", 160);
         if (kept && a.flag) row.unsure = tidy(a.flag, 200);
+        if (kept && moved && moved.has(a.id)) row.plays = moved.get(a.id);
         return row;
       });
       return { note: DATA_NOTE, page: p, pages, phrases: rows, how_to_edit: "A phrase is a stretch of speech with silence on both sides, so cutting one never cuts through a word. Rule of the house: when a line is said more than once, keep the LAST clean read. A long pause_before usually means the speaker stopped and started again." };
@@ -121,6 +124,23 @@ export function startAgentDoor({ dir = AGENT_DIR, getSession, listProjects, onAc
       onActivity({ client: who, tool: "set_look", project: s.project.id, summary, ids: [] });
       return { done: summary, now: sizeOf(s), undo: "undo_last_change puts it back." };
     },
+    move_phrases({ project: id, phrases, before, reset }, who) {
+      const s = project(id);
+      if (!s.s.edit) refuse("There is no edit yet.");
+      if (reset === true) {
+        s.decide({ order: null });
+        onActivity({ client: who, tool: "move_phrases", project: s.project.id, summary: "put the parts back in the order they were filmed", ids: [] });
+        return { done: "Every part plays in the order it was filmed again.", now: sizeOf(s), undo: "undo_last_change puts it back." };
+      }
+      const ids = phraseIds(s, phrases, "phrases");
+      if (!ids.length) refuse("Give the phrase ids to move in phrases, or reset: true to put everything back as filmed.");
+      const target = before == null ? null : phraseIds(s, [before], "before")[0];
+      if (target != null && ids.includes(target)) refuse("before cannot be one of the phrases being moved.");
+      s.decide({ move: { atoms: ids, before: target } });
+      const summary = `moved ${ids.length} phrase${ids.length > 1 ? "s" : ""} ${target == null ? "to the end" : `to just before phrase ${target}`}`;
+      onActivity({ client: who, tool: "move_phrases", project: s.project.id, summary, ids });
+      return { done: summary, now: sizeOf(s), note: "get_transcript now shows where each kept phrase plays (plays: 1 is first).", undo: "undo_last_change puts it back." };
+    },
     undo_last_change({ project: id }, who) {
       const s = project(id);
       if (!s.undo()) refuse("There is nothing to undo.");
@@ -136,7 +156,7 @@ export function startAgentDoor({ dir = AGENT_DIR, getSession, listProjects, onAc
       return { done: "The export has started. It takes about a minute. Call get_status to see when it is finished and whether its checks passed." };
     },
   };
-  const CHANGING = new Set(["set_lines", "set_look", "undo_last_change", "export_video"]);
+  const CHANGING = new Set(["set_lines", "set_look", "move_phrases", "undo_last_change", "export_video"]);
 
   const answer = (res, code, body) => { const text = JSON.stringify(body); res.writeHead(code, { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(text) }); res.end(text); };
   const server = http.createServer((req, res) => {

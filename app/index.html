@@ -139,6 +139,9 @@
     <div class="tl-bar">
       <span class="dim" id="tl-info"></span>
       <div class="tl-tools">
+        <button id="tl-add" class="ghost small" type="button" title="Add another take to this video. It is listened to, cut like the rest, and put at the end, where you can drag it into place.">Add footage</button>
+        <button id="tl-order" class="ghost small hidden" type="button" title="Put every part back in the order it was filmed.">Back to filmed order</button>
+        <button id="tl-undo" class="ghost small" type="button" title="Step back one change: a cut, a move or a setting.">Undo</button>
         <button id="tl-replay" class="ghost small" type="button" title="Watch the edit being made again, from the start. Nothing is changed.">Replay the edit</button>
         <button id="tl-cuts" class="ghost small" type="button" title="See what was cut. Click a cut to bring it back.">Show cuts</button>
         <button id="tl-out" class="ghost small" type="button" aria-label="Zoom out">−</button>
@@ -150,6 +153,7 @@
   </section>
 
   <input id="look-input" type="file" accept=".cube" hidden>
+  <input id="more-input" type="file" accept="video/*,.mp4,.mov,.m4v,.mkv,.avi,.mts,.webm" multiple hidden>
   <input id="sound-input" type="file" accept="audio/*,.mp3,.wav,.m4a,.aac,.aif,.aiff,.flac,.ogg" hidden>
   <canvas id="swarm" aria-hidden="true"></canvas>
 </div>

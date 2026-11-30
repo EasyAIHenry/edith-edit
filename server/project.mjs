@@ -61,6 +61,8 @@ Only \`03 Edit/decisions.json\`. It is small and safe to edit:
   when the app already cut it and why). \`"cut"\` removes a phrase, \`"keep"\` brings back one the app cut. Leave a phrase
   out to accept the app's choice. Cuts only ever fall in the silence between phrases, so you cannot cut through a word.
 - \`wordFixes\`: caption spelling, heard word (lower case) to the right spelling.
+- \`order\` (only there when parts were moved): every phrase id, in the order the phrases play. Leave it out, or delete
+  it, to play everything in the order it was filmed. A list that repeats or skips an id is ignored.
 - \`options.pacing\`: \`tight\` or \`natural\`. \`options.captionStyle\`: \`lime-pop\`, \`clean\`, \`one-word\` or \`boxed\`.
 - Sound: \`options.voiceClean\` (true or false), \`options.music\` (the name of a file in \`07 Music\`, or \`""\` for none),
   \`options.musicLevel\` (-12 to 6, 0 is normal), \`options.sfx\` (\`off\` or \`soft\`). A file in \`08 Sound effects\` with
@@ -236,6 +238,9 @@ export function cleanDecisions(d) {
     else if (type === "string" && typeof v === "string" && /^[\w ,"'-]{1,120}$/.test(v)) style[k] = v;
   }
   if (Object.keys(style).length) out.captionStyleCustom = style;
+  // the order the phrases play in: a list of phrase ids. Whether it fits the phrases is checked where it is used (playOrder).
+  const order = obj(d).order;
+  if (Array.isArray(order) && order.length && order.length <= 20000 && order.every((v) => Number.isInteger(v) && v >= 0 && v < 1000000)) out.order = order.slice();
   return out;
 }
 export function readDecisions(project) { return cleanDecisions(readJson(P(project.dir, "edit", "decisions.json"), {})); }
