@@ -72,6 +72,9 @@ Only \`03 Edit/decisions.json\`. It is small and safe to edit:
   place in the \`words\` list of \`02 Transcript/lines.json\`) whose caption was deleted. \`captionText\`: heard word
   number to the words to show there instead (one caption only; \`""\` shows nothing). Use \`wordFixes\` for a word that
   is wrong everywhere.
+- \`titles\` (text on screen): a list of \`{ "id": "t1", "text": "How I edit", "at": 0.4, "dur": 3, "style": "big" }\`. \`at\` is the
+  moment of the footage, in seconds, the text appears on; \`dur\` is how long it shows; \`style\` is \`big\`, \`label\`,
+  \`action\` or \`note\`. One text shows at a time; 80 characters and 30 texts at most.
 - \`broll\` (shots laid over the voice): a list of \`{ "id": "b1", "file": "name.mp4", "at": 12.4, "dur": 3, "from": 0 }\`.
   \`file\` is a clip the user added with "Add b-roll" (it is in \`09 B-roll\`); \`at\` is the moment of the footage, in
   seconds, the shot starts on; \`dur\` is how long it shows; \`from\` is where in the b-roll clip it starts. Picture only.
@@ -238,6 +241,7 @@ export function fontList(v) {
   const names = String(v).split(",").map((x) => x.trim().replace(/^["']+|["']+$/g, "").replace(/["']/g, "").trim()).filter(Boolean).slice(0, 6);
   return names.length ? names.map((n) => (GENERIC.has(n.toLowerCase()) ? n.toLowerCase() : `"${n}"`)).join(", ") : "";
 }
+export const MAX_TITLE = 80, MAX_TITLES = 30, TITLE_STYLES = ["big", "label", "action", "note"];   // text on screen
 export const MAX_CAPTION = 60;                        // characters in one caption (more would not fit two lines of the frame)
 const STYLE_KEYS = { font: "string", weight: "number", size: "number", fill: "color", active: "color", stroke: "color", strokeW: "number", upper: "boolean", y: "number", box: "color" };
 const STYLE_RANGE = { weight: [100, 900], size: [30, 200], strokeW: [0, 40], y: [0.15, 0.9] };
@@ -286,6 +290,15 @@ export function cleanDecisions(d) {
   if (Object.keys(mute).length) out.mute = mute;
   const noCap = Array.isArray(obj(d).noCaption) ? [...new Set(obj(d).noCaption.filter((v) => Number.isInteger(v) && v >= 0 && v < 10000000))].sort((a, b) => a - b).slice(0, 100000) : [];
   if (noCap.length) out.noCaption = noCap;
+  // titles: text on screen. at = the moment of the footage it starts on, dur = how long it shows, style = one of the title looks.
+  const titles = [], tseen = new Set();
+  for (const t of (Array.isArray(obj(d).titles) ? obj(d).titles : []).slice(0, 500)) {
+    if (titles.length >= MAX_TITLES) break;
+    if (!t || typeof t !== "object" || typeof t.id !== "string" || !/^t[0-9a-z]{1,12}$/.test(t.id) || tseen.has(t.id) || typeof t.text !== "string" || !fin(t.at) || t.at < 0) continue;
+    const text = tidyCaption(t.text).slice(0, MAX_TITLE); if (!text) continue;
+    tseen.add(t.id); titles.push({ id: t.id, text, at: r3(Math.min(t.at, 86400)), dur: r3(Math.max(0.3, Math.min(120, fin(t.dur) ? t.dur : 3))), style: TITLE_STYLES.includes(t.style) ? t.style : "big" });
+  }
+  if (titles.length) out.titles = titles;
   // captionText: heard word (by its number in the transcript) -> the words to show there instead ("" = nothing).
   const capText = {};
   for (const [k, v] of Object.entries(obj(obj(d).captionText)).slice(0, 20000)) if (/^\d{1,7}$/.test(k) && typeof v === "string") capText[Number(k)] = tidyCaption(v).slice(0, 80);

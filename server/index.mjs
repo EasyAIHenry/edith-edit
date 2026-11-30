@@ -250,7 +250,7 @@ async function api(req, res, url) {
     const body = await readBody(req);
     if (body.options) body.options = cleanOptions(body.options);
     const r = s.decide(body);
-    return r && r.ok === false ? json(res, 400, { error: r.error || "That change could not be made." }) : json(res, 200, r && r.again ? { ok: true, again: r.again } : { ok: true });
+    return r && r.ok === false ? json(res, 400, { error: r.error || "That change could not be made." }) : json(res, 200, { ok: true, ...(r && r.again ? { again: r.again } : {}), ...(r && r.made ? { made: r.made } : {}) });
   }
   if (req.method === "POST" && action === "undo") return json(res, 200, { ok: s.undo() });
   if (req.method === "POST" && action === "export") { if (s.running || s.exporting) return json(res, 409, { error: "Still working on the last one." }); s.export().catch((e) => s.fail(e)); return json(res, 200, { ok: true }); }

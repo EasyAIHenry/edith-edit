@@ -11,6 +11,10 @@ export const FFPROBE = process.env.EDITH_FFPROBE || which("ffprobe");
 // ffmpeg decides what a file is by its contents, not its name. A playlist renamed ".mp4" could pull in other files,
 // so inputs may only use the plain "file" protocol and must be a real video container.
 const LOCAL = ["-protocol_whitelist", "file"];
+// Every clip ffmpeg reads for us. "-reinit_filter 0": some clips change their colour tags partway through (a review render
+// stitched from several exports does). ffmpeg then rebuilds its whole filter chain mid-file; with many parts joined that
+// rebuild never finishes and the export hangs, and with one part it forgets how long it was told to read. Never rebuild.
+const IN = [...LOCAL, "-reinit_filter", "0"];
 const CONTAINERS = /\b(mov|mp4|matroska|webm|avi|mpegts)\b/;
 let major = null;
 export async function ffmpegMajor() {
@@ -56,7 +60,7 @@ export function outputFps(std) {
 
 /** The voice as 16 kHz mono samples (rumble below 90 Hz removed so the room hum does not count as sound). */
 export async function readVoice(file, track = 0) {
-  const { stdout } = await run(FFMPEG, ["-nostdin", "-v", "error", ...LOCAL, "-i", file, "-map", `0:a:${track}`, "-vn", "-ac", "1", "-ar", "16000", "-af", "aresample=async=1:first_pts=0,highpass=f=90", "-f", "s16le", "-"]);
+  const { stdout } = await run(FFMPEG, ["-nostdin", "-v", "error", ...IN, "-i", file, "-map", `0:a:${track}`, "-vn", "-ac", "1", "-ar", "16000", "-af", "aresample=async=1:first_pts=0,highpass=f=90", "-f", "s16le", "-"]);
   const copy = new Int16Array(stdout.length >> 1);
   for (let i = 0; i < copy.length; i++) copy[i] = stdout.readInt16LE(i * 2);
   return copy;
@@ -83,7 +87,7 @@ export async function makeProxy({ sources, fps, out, onProgress, onChild }) {
   const F = `${fps[0]}/${fps[1]}`, total = sources.reduce((n, s) => n + s.frames, 0) / (fps[0] / fps[1]);
   const build = (hw) => {
     const args = ["-nostdin", "-v", "error", "-progress", "pipe:1", "-y"];
-    for (const s of sources) { if (hw) args.push("-hwaccel", "videotoolbox"); args.push(...LOCAL, "-i", s.path); }
+    for (const s of sources) { if (hw) args.push("-hwaccel", "videotoolbox"); args.push(...IN, "-i", s.path); }
     const parts = sources.map((s, i) => {
       const d = (s.frames / (fps[0] / fps[1])).toFixed(6);
       const a = s.hasAudio ? `[${i}:a:0]aresample=48000:async=1:first_pts=0,apad,atrim=end=${d},asetpts=PTS-STARTPTS[a${i}]` : `anullsrc=r=48000:cl=stereo,atrim=end=${d}[a${i}]`;
@@ -103,7 +107,7 @@ export async function makeProxy({ sources, fps, out, onProgress, onChild }) {
 /** A small copy of a b-roll clip for the preview window: picture only, fitted to 9:16 and coloured the way the export will. */
 export async function makeBrollPreview({ file, out, fps, colour = "", onChild }) {
   const F = `${fps[0]}/${fps[1]}`;
-  const build = (enc) => ["-nostdin", "-v", "error", "-y", "-t", "120", ...LOCAL, "-i", file, "-an", "-map", "0:v:0", "-vf", `fps=${F},${fitted({ colour }, 540, 960)},format=yuv420p`,
+  const build = (enc) => ["-nostdin", "-v", "error", "-y", "-t", "120", ...IN, "-i", file, "-an", "-map", "0:v:0", "-vf", `fps=${F},${fitted({ colour }, 540, 960)},format=yuv420p`,
     ...(enc === "hw" ? ["-c:v", "h264_videotoolbox", "-b:v", "3M"] : ["-c:v", "libx264", "-preset", "veryfast", "-crf", "23"]), "-g", "12", "-movflags", "+faststart", out];
   fs.mkdirSync(path.dirname(out), { recursive: true });
   try { await run(FFMPEG, build("hw"), { collect: false, onSpawn: onChild }); }
@@ -118,9 +122,25 @@ export async function makeBrollPreview({ file, out, fps, colour = "", onChild })
 export async function frameMatch({ a, ta, b, tb, width, height, pre = "" }) {
   const small = "scale=180:320:flags=bilinear,crop=180:192:0:0,format=gray";
   const graph = `[0:v:0]${small}[x];[1:v:0]${pre ? pre + "," : ""}${fit(width, height)},${small}[y];[x][y]ssim`;
-  const { stderr } = await run(FFMPEG, ["-nostdin", "-hide_banner", "-nostats", "-ss", Math.max(0, ta).toFixed(3), ...LOCAL, "-i", a, "-ss", Math.max(0, tb).toFixed(3), ...LOCAL, "-i", b, "-filter_complex", graph, "-frames:v", "1", "-f", "null", "-"], { collectErr: true, allowFail: true });
+  const { stderr } = await run(FFMPEG, ["-nostdin", "-hide_banner", "-nostats", "-ss", Math.max(0, ta).toFixed(3), ...IN, "-i", a, "-ss", Math.max(0, tb).toFixed(3), ...IN, "-i", b, "-filter_complex", graph, "-frames:v", "1", "-f", "null", "-"], { collectErr: true, allowFail: true });
   const m = String(stderr).match(/All:([\d.]+)/);
   return m ? Number(m[1]) : null;
+}
+
+/**
+ * frameMatch, forgiving by a frame or two: a b-roll shot that starts between two frames, or was filmed at another frame
+ * rate than the edit, can be one frame out from where the sums say. The best match of the frames around tb is returned
+ * (it stops as soon as one reaches `want`).
+ */
+export async function frameMatchNear({ a, ta, b, tb, width, height, pre = "", step = 1 / 25, want = 0.6 }) {
+  let best = null;
+  for (const k of [0, 1, -1, 2, -2]) {
+    if (tb + k * step < 0) continue;
+    const m = await frameMatch({ a, ta, b, tb: tb + k * step, width, height, pre }).catch(() => null);
+    if (m != null && (best == null || m > best)) best = m;
+    if (best != null && best >= want) break;
+  }
+  return best;
 }
 
 /** One strip of little frames for the picture track. Returns { file, tiles, every } */
@@ -136,7 +156,7 @@ function segmentInputs(segments, fpsNum) {
   const args = [];
   for (const s of segments) {
     const a = s.local0 / fpsNum, d = (s.local1 - s.local0) / fpsNum;
-    args.push("-ss", a.toFixed(6), "-t", (d + 0.25).toFixed(6), ...LOCAL, "-i", s.path);
+    args.push("-ss", a.toFixed(6), "-t", (d + 0.25).toFixed(6), ...IN, "-i", s.path);
   }
   return args;
 }
@@ -169,8 +189,8 @@ export async function measureLoudness({ segments, fps, target = -14, sound = {} 
 /** Extra inputs (music file, effects stem) and the graph text that names them [music] and [sfx]. `first` = index of the first extra input. */
 function soundInputs(sound = {}, first) {
   const args = [], pre = []; let n = first;
-  if (sound.music) { args.push(...LOCAL, "-i", sound.music.path); pre.push(`[${n++}:a:0]anull[music]`); }
-  if (sound.sfxFile) { args.push(...LOCAL, "-i", sound.sfxFile); pre.push(`[${n++}:a:0]anull[sfx]`); }
+  if (sound.music) { args.push(...IN, "-i", sound.music.path); pre.push(`[${n++}:a:0]anull[music]`); }
+  if (sound.sfxFile) { args.push(...IN, "-i", sound.sfxFile); pre.push(`[${n++}:a:0]anull[sfx]`); }
   return { args, pre };
 }
 const mixOpts = (sound = {}, loud, target, editSeconds) => ({ ...voiceOpts(sound), loud, target, hasMusic: !!sound.music, hasSfx: !!sound.sfxFile, editSeconds,
@@ -193,8 +213,8 @@ export async function soundAudit({ segments, fps, sound = {}, loud, target = -14
   for (const name of parts) args.push("-map", `[${name}_stem]`, "-c:a", "pcm_s24le", f(name));
   try {
     await ffmpegMany(args, { collect: false });
-    const loudness = async (file) => S.readEbur128((await run(FFMPEG, ["-nostdin", "-hide_banner", "-nostats", ...LOCAL, "-i", file, "-af", "ebur128=peak=true", "-f", "null", "-"], { collectErr: true })).stderr);
-    const rms = async (file) => S.readAstats((await run(FFMPEG, ["-nostdin", "-hide_banner", "-nostats", ...LOCAL, "-i", file, "-af", "astats=measure_overall=RMS_level+Peak_level:measure_perchannel=none", "-f", "null", "-"], { collectErr: true })).stderr).rms;
+    const loudness = async (file) => S.readEbur128((await run(FFMPEG, ["-nostdin", "-hide_banner", "-nostats", ...IN, "-i", file, "-af", "ebur128=peak=true", "-f", "null", "-"], { collectErr: true })).stderr);
+    const rms = async (file) => S.readAstats((await run(FFMPEG, ["-nostdin", "-hide_banner", "-nostats", ...IN, "-i", file, "-af", "astats=measure_overall=RMS_level+Peak_level:measure_perchannel=none", "-f", "null", "-"], { collectErr: true })).stderr).rms;
     const mix = await loudness(f("mix"));
     return { lufs: mix.lufs, truePeak: mix.truePeak, voiceRms: await rms(f("voice")), musicRms: sound.music ? await rms(f("music")) : null };
   } finally { for (const name of ["mix", ...parts]) fs.rmSync(f(name), { force: true }); fs.rmSync(graphFile, { force: true }); }
@@ -203,7 +223,7 @@ export async function soundAudit({ segments, fps, sound = {}, loud, target = -14
 /** Length and loudness of a sound file (the user's music). */
 export async function audioInfo(file) {
   const d = await run(FFPROBE, ["-v", "error", ...LOCAL, "-show_entries", "format=duration", "-of", "csv=p=0", file]);
-  const { stderr } = await run(FFMPEG, ["-nostdin", "-hide_banner", "-nostats", ...LOCAL, "-i", file, "-map", "0:a:0", "-af", "ebur128=peak=true", "-f", "null", "-"], { collectErr: true });
+  const { stderr } = await run(FFMPEG, ["-nostdin", "-hide_banner", "-nostats", ...IN, "-i", file, "-map", "0:a:0", "-af", "ebur128=peak=true", "-f", "null", "-"], { collectErr: true });
   const seconds = Number(d.stdout.toString().trim()) || 0, m = S.readEbur128(stderr);
   if (!(seconds > 0.2) || m.lufs == null) throw new Error(`${path.basename(file)} has no sound that can be used.`);
   return { seconds, lufs: m.lufs };
@@ -225,7 +245,7 @@ export async function noiseAudit({ file, gaps, talks, sound = {} }) {
   const level = async (w, filter) => {
     const pre = Math.min(1, w.t0), d = w.t1 - w.t0;
     const af = `${filter ? filter + "," : ""}atrim=start=${pre.toFixed(3)},astats=measure_overall=RMS_level+Peak_level:measure_perchannel=none`;
-    const { stderr } = await run(FFMPEG, ["-nostdin", "-hide_banner", "-nostats", "-ss", (w.t0 - pre).toFixed(3), "-t", (d + pre).toFixed(3), ...LOCAL, "-i", file, "-vn", "-map", "0:a:0", "-af", `aresample=${S.SR},${af}`, "-f", "null", "-"], { collectErr: true });
+    const { stderr } = await run(FFMPEG, ["-nostdin", "-hide_banner", "-nostats", "-ss", (w.t0 - pre).toFixed(3), "-t", (d + pre).toFixed(3), ...IN, "-i", file, "-vn", "-map", "0:a:0", "-af", `aresample=${S.SR},${af}`, "-f", "null", "-"], { collectErr: true });
     return S.readAstats(stderr).rms;
   };
   const mean = (xs) => xs.reduce((a, b) => a + b, 0) / xs.length, ok = (v) => typeof v === "number" && Number.isFinite(v);
@@ -259,7 +279,7 @@ export async function renderCut({ segments, fps, out, width = 1080, height = 192
   const extra = soundInputs(sound, segments.length + (captions ? 1 : 0));
   args.push(...extra.args);
   const brollFirst = segments.length + (captions ? 1 : 0) + extra.pre.length;
-  for (const b of broll) args.push("-ss", Math.max(0, b.from).toFixed(3), "-t", (b.dur + 0.5).toFixed(3), ...LOCAL, "-i", b.path);
+  for (const b of broll) args.push("-ss", Math.max(0, b.from).toFixed(3), "-t", (b.dur + 0.5).toFixed(3), ...IN, "-i", b.path);
   const video = segments.map((s, i) => {
     const n = s.local1 - s.local0, z = s.zoom || 1;
     const punch = z > 1.001 ? `,crop=iw/${z}:ih/${z}:(iw-iw/${z})/2:(ih-ih/${z})*0.38` : "";

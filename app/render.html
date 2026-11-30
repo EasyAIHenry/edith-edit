@@ -6,13 +6,13 @@
 <script>
   window.__edith = {
     caps: [], style: null, W: 1080, H: 1920,
-    async setup(caps, styleKey, custom, W, H) {
-      this.caps = caps; this.W = W; this.H = H; this.style = EdithCaptions.styleOf(styleKey, custom);
-      if (document.fonts && document.fonts.ready) { try { await document.fonts.load(`${this.style.weight} 40px ${this.style.font}`); await document.fonts.ready; } catch (e) {} }
-      return EdithCaptions.band(this.style, H);
+    async setup(caps, styleKey, custom, W, H, titles) {
+      this.caps = caps; this.W = W; this.H = H; this.style = EdithCaptions.styleOf(styleKey, custom); this.titles = titles || [];
+      if (document.fonts && document.fonts.ready) { try { await document.fonts.load(`${this.style.weight} 40px ${this.style.font}`); for (const t of Object.values(EdithCaptions.TITLES)) await document.fonts.load(`${t.weight} 40px ${t.font}`); await document.fonts.ready; } catch (e) {} }
+      return EdithCaptions.layerBand(this.style, H, this.titles);
     },
-    plan(total) { return EdithCaptions.plan(this.caps, total, this.style); },
-    render(states) { return EdithCaptions.renderStates(this.caps, states, this.W, this.H, this.style); },
+    plan(total) { return EdithCaptions.plan(this.caps, total, this.style, this.titles); },
+    render(states) { return EdithCaptions.renderStates(this.caps, states, this.W, this.H, this.style, this.titles); },
   };
   window.__ready = true;
 </script>

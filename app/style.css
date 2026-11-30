@@ -120,7 +120,7 @@ input[type=text]::placeholder { color: #565b64; }
 .proj .meta { color: var(--dim); font-size: 12px; }
 
 /* ---------- editor shell ---------- */
-#editor { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: 52px minmax(0, 1fr) 324px; height: 100%; position: relative; overflow: hidden; }
+#editor { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: 52px minmax(0, 1fr) 356px; height: 100%; position: relative; overflow: hidden; }
 #topbar { display: flex; align-items: center; gap: 16px; padding: 0 16px; border-bottom: 1px solid var(--line); background: var(--bg); }
 .title { flex: 1; text-align: center; color: var(--dim); font: 500 13px var(--ui); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .title b { color: #fff; font-weight: 600; }
@@ -253,7 +253,7 @@ kbd { font: 600 11px "SF Mono", Menlo, monospace; background: #1b1e23; border: 1
 .trail { position: absolute; height: 2.5px; border-radius: 2px; transform-origin: 0 50%; opacity: .0; pointer-events: none; }
 
 .toast.low { bottom: 36px; }
-.toast { position: fixed; max-width: min(92vw, 640px); left: 50%; bottom: 306px; transform: translateX(-50%); background: #1f2329; border: 1px solid #3a3f47; color: #fff; border-radius: 10px; padding: 9px 14px; font-size: 13px; z-index: 30; box-shadow: 0 8px 30px rgba(0, 0, 0, .5); max-width: 70%; }
+.toast { position: fixed; max-width: min(92vw, 640px); left: 50%; bottom: 338px; transform: translateX(-50%); background: #1f2329; border: 1px solid #3a3f47; color: #fff; border-radius: 10px; padding: 9px 14px; font-size: 13px; z-index: 30; box-shadow: 0 8px 30px rgba(0, 0, 0, .5); max-width: 70%; }
 .toast.bad { border-color: #7f1d1d; background: #2a1414; }
 
 @media (max-width: 1100px) { #main { grid-template-columns: 280px minmax(0, 1fr) 290px; } }
@@ -279,3 +279,4 @@ kbd { font: 600 11px "SF Mono", Menlo, monospace; background: #1b1e23; border: 1
 /* narrower windows (a 13 or 14 inch laptop): the hint line goes first, then the buttons close up */
 @media (max-width: 1560px) { #tl-info { display: none; } .tl-bar { justify-content: space-between; } }
 @media (max-width: 1400px) { .tl-tools { gap: 4px; } .tl-tools .ghost.small { padding: 5px 7px; } .tl-select { padding: 4px 3px; } .tl-sep { margin: 0 1px; } }
+.cap-edit select { background: #0f1114; color: #fff; border: 1px solid #4a505a; border-radius: 8px; height: 30px; padding: 0 6px; font: inherit; font-size: 12px; }

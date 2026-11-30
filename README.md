@@ -2,54 +2,82 @@
 
 Drop your footage in. Watch it get edited. Change anything after.
 
-Edith edit is a small app for people who talk to a camera and do not enjoy editing. You give it your raw clips. It makes a tidy project folder on your own drive, cuts the dead air, keeps the last clean read of every line, adds captions, and exports a 9:16 video. You watch each step happen on a timeline, and afterwards you can bring any cut back or cut more with one click.
+Edith edit is a small app for people who talk to a camera and do not enjoy editing. You give it your raw clips. It cuts the dead air, keeps the last clean read of every line, adds captions, and exports a 9:16 video. You watch each step happen on a timeline, and afterwards you can change anything.
 
-Everything runs on your own computer. Nothing is uploaded.
+Everything runs on your own Mac. Nothing is uploaded.
 
 **Status: early version (v0.2, 30 Nov 2026). Mac only. It works, it is still rough, and it has been tested on few people's footage so far.** Free to use under the [Functional Source License](LICENSE.md): use it, change it, share it, but do not sell it or build a competing product from it.
 
-A smaller, simpler taste of it lives at [Edith Lite](https://github.com/EasyAIHenry/edith-lite).
+## What you can do
+
+- **Get a first cut without touching anything.** The silence between your sentences is cut. When you say a line twice, the last clean read is kept. Anything it is unsure about is left in and marked for you to check.
+- **Captions, word by word.** Four looks and 18 fonts. Double-click a caption to change its words. Fix a misheard name in every caption with one click. Delete a caption you do not want.
+- **Edit on a timeline.** Move a part, trim it, split it, delete it. Make a part play slower or faster (0.5× to 2×). Switch the voice off for one part. Undo as many steps as you like.
+- **Text on screen.** Add a title, a step or a call to action over the picture, in four looks. Drag it on the timeline to place it.
+- **B-roll.** Lay another clip over your voice. You keep talking, the picture changes.
+- **Colour.** Flat, grey-looking (log) footage is spotted and corrected for you. You can add your camera maker's own look file (DJI, Sony, Apple, Insta360).
+- **Sound.** Your voice is cleaned up and levelled. Add your own music and it sits under your voice. Soft sound effects on the cuts if you want them.
+- **Add more footage later.** A new take is cut the same way and put at the end, ready to drag into place.
+- **Export 9:16** in 720p, 1080p or 4K, with the captions burned in. The app then checks the finished video itself: length, loudness, no dead air left, every word whole.
+- **Ask your own AI.** Connect your Claude or ChatGPT (Codex) and ask for changes in plain words. Edith edit never asks for your login.
+
+Your footage is never changed. Every cut is a choice you can take back.
 
 ## Install
 
-**Mac** (Apple silicon or Intel). Paste this into Terminal:
+Allow 10 to 15 minutes, one time. You need a Mac, about 3 GB of free space (most of it is the speech model), and Chrome, Edge or Brave.
 
-```bash
-curl -fsSL https://raw.githubusercontent.com/EasyAIHenry/edith-edit/main/install.sh | bash
-```
+1. **Open Terminal.** Press Cmd + Space, type `Terminal`, press Return.
+2. **Paste this line and press Return.**
 
-What it does, in order:
+   ```bash
+   curl -fsSL https://raw.githubusercontent.com/EasyAIHenry/edith-edit/main/install.sh | bash
+   ```
 
-1. Installs `ffmpeg`, `whisper-cpp` and `node` with [Homebrew](https://brew.sh) if you don't have them. It asks before installing Homebrew itself.
-2. Downloads Edith edit into `~/.edith-edit`. No sudo; nothing goes outside your home folder except the Homebrew packages.
-3. Downloads the speech model (1.6 GB, one time) from the official whisper.cpp page and checks it against its published fingerprint. For a smaller one (490 MB, English only, spells names less well), put `EDITH_SMALL=1` before `bash`.
-4. Adds the `edith-edit` command and opens the app in your browser.
+3. **Answer its one question, if it asks.** If your Mac does not have Homebrew yet (a free tool that installs other tools), type `y` and press Return. Homebrew then asks for your Mac password. Type it and press Return; nothing shows while you type, which is normal. Edith edit itself never asks for a password.
+4. **Wait for the downloads.** The biggest is the speech model (1.6 GB, one time). When it is done, Edith edit opens in your browser.
 
-Read [install.sh](install.sh) first if you like. It is short.
-
-After that, open it any time by typing this in Terminal:
+To open it again another day, open Terminal, type this and press Return:
 
 ```bash
 edith-edit
 ```
 
-Leave that Terminal window open while you edit. Your projects are saved in `~/Movies/Edith edit`.
+Keep that Terminal window open while you edit. Your projects are saved in `~/Movies/Edith edit`.
 
-For captions burned into the video you need Chrome, Edge or Brave on the Mac. Without one, captions come as a separate `.srt` file.
+<details>
+<summary>What the installer does, exactly</summary>
+
+1. Installs `ffmpeg`, `whisper-cpp` and `node` with [Homebrew](https://brew.sh) if you don't have them. It asks before installing Homebrew itself.
+2. Downloads Edith edit into `~/.edith-edit`. No sudo; nothing goes outside your home folder except the Homebrew packages.
+3. Downloads the speech model from the official whisper.cpp page and checks it against its published fingerprint. For a smaller one (490 MB, English only, spells names less well), put `EDITH_SMALL=1` before `bash`.
+4. Adds the `edith-edit` command and opens the app in your browser.
+
+Read [install.sh](install.sh) first if you like. It is short.
+
+Captions are burned into the video with Chrome, Edge or Brave. Without one of them, captions come as a separate `.srt` file.
 
 To remove it: delete `~/.edith-edit` and the `edith-edit` command the installer made (it prints the exact line at the end).
 
-### First video
+</details>
 
-1. Drop a raw take onto the page, or click "choose files".
-2. Picked a wrong clip? The × on its row takes it off the list. Then press "Edit it" and watch: it listens, cuts the dead air and the earlier takes, lays the captions, and exports.
-3. Click any line in the transcript to cut it or bring it back. Want a different feel? Pick a style (Punchy, Clean, One word, Boxed, No captions). Press "Export again".
+## Your first video in 3 steps
 
-The first edit of a take takes a few minutes, mostly the listening. A small "See it work" recording can sit on the start screen; it is not part of the download.
+1. **Drop a raw take onto the page**, or click "choose files". One take or many. Picked a wrong clip? The × on its row takes it off the list.
+2. **Press "Edit it" and watch.** It listens to the whole take, cuts the dead air and the earlier reads, lays the captions and exports. The first edit takes a few minutes, mostly the listening.
+3. **Change what you like, then press "Export again".** Click a line in the transcript to cut it or bring it back. Double-click a caption to change its words. Pick a style (Punchy, Clean, One word, Boxed, No captions) for a different feel. "Show in Finder" takes you to the finished file.
+
+Lost? The **Tools guide** button above the timeline lists every tool and where it is. It opens by itself the first time.
+
+A smaller, simpler taste of the idea lives at [Edith Lite](https://github.com/EasyAIHenry/edith-lite).
 
 ### Tell us what to fix
 
 The **Feedback** button in the app opens a short form, and a public board where you can read other people's ideas and vote: [ideas board](https://github.com/EasyAIHenry/edith-lite/discussions/categories/ideas). Outside code is not being accepted yet; ideas and bug reports are very welcome.
+
+---
+
+Everything below is the detail: how each step works, every tool, and the settings.
 
 ## Run it from the code
 
@@ -117,6 +145,10 @@ To change only the picture and keep the voice, use b-roll (below). To change onl
 
 Nothing touches your footage: every one of these is a choice saved in the project, and the export follows it. A caption is kept for a word when the middle of the word is still in the edit.
 
+## Text on screen
+
+"Add text" puts a line of text over the picture, starting at the red line for 3 seconds. Type it, pick a look (Big title, Label, Call to action, Handwritten) and press Enter. It sits on its own row of the timeline (T1): drag it to move it, drag its edges to make it show longer or shorter, double-click it to change it, select it and press Delete to remove it. One text shows at a time. Like b-roll it is tied to the words it sits over, so it moves with them and hides while they are cut. The preview and the export draw it with the same code.
+
 ## Caption fonts
 
 "Caption font", in the panel on the right, has a library of 18 fonts that come with every Mac (Helvetica Neue, Avenir Next, Futura, San Francisco, DIN Condensed, Impact, Arial Black, Georgia, Didot, Menlo, Marker Felt and more). Because they are on the Mac already, the export always shows the same letters as the preview.
@@ -127,7 +159,7 @@ Want a font that is not in the list? Install it on the Mac (Font Book), connect 
 
 "Add b-roll" lays a clip over your voice: you keep talking, the picture changes. The clip is copied into the project (`09 B-roll`) and starts at the red line for 3 seconds. On the B1 row, drag it to move it and drag its edges to make it longer or shorter. Select it and press Delete to remove it. Captions stay on top of it. It is tied to the words it sits over, so it moves with them when you move a part, and hides when that moment is cut.
 
-B-roll is picture only: the sound of the clip is not used. Flat (log) b-roll gets the same measured colour correction as your footage. After an export, a check finds every shot in the finished video and compares it with the clip.
+B-roll is picture only: the sound of the clip is not used. Flat (log) b-roll gets the app's measured colour correction whenever Colour is on, also when your footage has a look you picked (a look file is made for one camera, so it is not used on b-roll). After an export, a check finds every shot in the finished video and compares it with the clip.
 
 ## Export settings
 
@@ -209,7 +241,7 @@ How it works: the app opens a private door, a socket file in `~/.edith-edit` tha
 
 - Sound in the preview. Music, effects and the cleaned voice are heard in the finished video; the preview plays your voice as recorded.
 - Echo removal. The clean-up turns steady room noise down; it does not take the room's echo out of your voice.
-- Cropping or reframing the picture, titles, text on screen, stickers, transitions, covers. The sound of a b-roll clip. Font files inside the app (the library is the fonts every Mac has; anything else is installed on the Mac and set through your AI).
+- Cropping or reframing the picture, stickers, transitions, covers. Moving text anywhere on the picture (each look has its own place), or animating it beyond a small pop. The sound of a b-roll clip. Font files inside the app (the library is the fonts every Mac has; anything else is installed on the Mac and set through your AI).
 - A clip with no speech as a part of its own ("Add footage" needs someone talking; use "Add b-roll" to lay it over your voice).
 - Taking an added clip out again: cut its lines instead. Moving parts by touch on a phone or tablet: use a mouse or trackpad.
 - Framing by face. It fills 9:16 from the centre, leaning to the top.

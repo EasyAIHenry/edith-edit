@@ -1,9 +1,9 @@
 // The timeline, drawn on one canvas so the gaps can close smoothly and it stays quick on long takes.
 // "k" is how far the cuts are closed: 0 = the raw footage with the cuts marked, 1 = the finished edit.
 (function (root) {
-  const C = { row: "#101215", line: "#24272c", dim: "#7b808a", txt: "#d7d9dd", lime: "#39c8ff", dead: "#a78bfa", retake: "#f472b6", audio: "#34d399", bad: "#f87171", play: "#ef4444", scan: "#22d3ee", music: "#2dd4bf", whoosh: "#fbbf24", pop: "#fb7185", broll: "#c084fc" };
+  const C = { row: "#101215", line: "#24272c", dim: "#7b808a", txt: "#d7d9dd", lime: "#39c8ff", dead: "#a78bfa", retake: "#f472b6", audio: "#34d399", bad: "#f87171", play: "#ef4444", scan: "#22d3ee", music: "#2dd4bf", whoosh: "#fbbf24", pop: "#fb7185", broll: "#c084fc", title: "#facc15" };
   const HEAD = 96, RULER = 24, PAD = 14;
-  const TRACKS = [{ id: "b", label: "B1  B-roll", h: 24 }, { id: "v", label: "V1  Video", h: 62 }, { id: "c", label: "C1  Captions", h: 30 }, { id: "a", label: "A1  Voice", h: 58 }, { id: "s", label: "S1  Sound", h: 24 }];
+  const TRACKS = [{ id: "t", label: "T1  Text", h: 24 }, { id: "b", label: "B1  B-roll", h: 24 }, { id: "v", label: "V1  Video", h: 62 }, { id: "c", label: "C1  Captions", h: 30 }, { id: "a", label: "A1  Voice", h: 58 }, { id: "s", label: "S1  Sound", h: 24 }];
   const GAP = 8, UI = '"Inter", -apple-system, "Helvetica Neue", Arial, sans-serif', MONO = '"SF Mono", Menlo, monospace';
   const kindColor = (k) => (k === "your cut" ? C.bad : ["repeat", "false start", "retake"].includes(k) ? C.retake : C.dead);
   const clock = (t) => { const m = Math.floor(t / 60), s = Math.floor(t - m * 60); return `${m}:${String(s).padStart(2, "0")}`; };
@@ -11,11 +11,11 @@
   class Timeline {
     constructor(canvas) {
       this.cv = canvas; this.ctx = canvas.getContext("2d");
-      this.d = { total: 0, fps: 25, peaks: null, strip: null, edit: null, captions: [], broll: [] };
+      this.d = { total: 0, fps: 25, peaks: null, strip: null, edit: null, captions: [], broll: [], titles: [] };
       this.v = { k: 0, rawIn: 0, wave: 0, marked: new Set(), caps: 0, play: null, scan: null, now: -1, music: 1, fx: Infinity };   // music: how much of the bed is laid (0 to 1); fx: how many effects are shown   // marked: Set of shown cut indexes, or null for all
       this.pps = 10; this.scroll = 0; this.fitted = true; this.dirty = true;
       this.c0 = []; this.c1 = []; this.pre = [];
-      this.onSeek = null; this.onCut = null; this.onMove = null; this.onTrim = null; this.onShot = null; this.onSelect = null; this.onEdit = null;
+      this.onSeek = null; this.onCut = null; this.onMove = null; this.onTrim = null; this.onShot = null; this.onSelect = null; this.onEdit = null; this.onTitle = null; this.onEditTitle = null; this.draft = null;      // draft: { e0, e1 } of a text that is being typed and not saved yet
       this.sel = null; this.keepSel = null;                // keepSel: the first phrase of the part being changed, so its selection survives the change               // sel: { kind: "part", i } or { kind: "broll", id }: what Split, Delete and the handles act on
       this.re = false; this.film = []; this.grab = null;   // re: the parts were moved, so the edit no longer runs in filmed order
       this.bind(); this.resize();
@@ -53,6 +53,7 @@
         if (this.sel && this.sel.kind === "cap") this.sel = null;
         this.keepSel = null;
       }
+      if ("titles" in patch && this.sel && this.sel.kind === "title" && !(this.d.titles || []).some((t) => t.id === this.sel.id && !t.hidden)) this.sel = null;
       if ("broll" in patch && this.sel && this.sel.kind === "broll" && !(this.d.broll || []).some((b) => b.id === this.sel.id && !b.hidden)) this.sel = null;
       if (this.fitted) this.fit(); this.touch();
     }
@@ -128,32 +129,35 @@
         // an edge of a part: drag to trim it. A b-roll shot: drag its middle to move it, an edge to make it longer or shorter.
         if (hit && hit.kind === "trim") { this.select({ kind: "part", i: hit.i }); this.grab = { kind: "trim", i: hit.i, side: hit.side, x0: x, x, on: false }; return; }
         if (hit && hit.kind === "broll") { this.select({ kind: "broll", id: hit.id }); this.grab = { kind: "broll", id: hit.id, edge: hit.edge, x0: x, x, on: false }; return; }
+        if (hit && hit.kind === "title") { this.select({ kind: "title", id: hit.id }); this.grab = { kind: "title", id: hit.id, edge: hit.edge, x0: x, x, on: false }; return; }
         // a kept part: a click selects it and jumps there, a drag moves it
         if (hit && hit.kind === "part") { this.select({ kind: "part", i: hit.i }); this.grab = { kind: "part", i: hit.i, x0: x, x, on: false, drop: hit.i }; }
         else if (hit && (hit.kind === "cap" || hit.kind === "voice")) this.select(hit);       // a caption, or the voice of a part: selected on its own
-        else if (this.sel && this.inRow(y, "b", "v", "c", "a")) this.select(null);
+        else if (this.sel && this.inRow(y, "t", "b", "v", "c", "a")) this.select(null);
         drag = true; if (this.onSeek) this.onSeek(this.rawAt(this.scroll + (x - HEAD) / this.pps));
       });
       cv.addEventListener("dblclick", (e) => {                 // a caption: type new words for it
         const { x, y } = local(e), hit = x < HEAD || this.cutAt(x, y) ? null : this.hit(x, y);
         if (hit && hit.kind === "cap" && this.onEdit) { e.preventDefault(); this.select(hit); this.onEdit(hit.i); }
+        if (hit && hit.kind === "title" && this.onEditTitle) { e.preventDefault(); this.select({ kind: "title", id: hit.id }); this.onEditTitle(hit.id); }
       });
       window.addEventListener("mousemove", (e) => {
         const { x, y } = local(e), g = this.grab;
         if (g && !g.on && Math.abs(x - g.x0) > (g.kind === "part" ? 6 : 3)) { g.on = true; drag = false; }
         if (g && g.on) {
           g.x = x; if (g.kind === "part") g.drop = this.dropAt(x);
-          cv.style.cursor = g.kind === "trim" || (g.kind === "broll" && g.edge !== "m") ? "ew-resize" : "grabbing"; cv.title = "";
+          cv.style.cursor = g.kind === "trim" || ((g.kind === "broll" || g.kind === "title") && g.edge !== "m") ? "ew-resize" : "grabbing"; cv.title = "";
           if (!this.fitted) { const edge = 36; if (x > this.W - edge) this.scroll += 14 / this.pps; else if (x < HEAD + edge) this.scroll -= 14 / this.pps; this.clamp(); }
           this.touch(); return;
         }
         if (drag && this.onSeek) this.onSeek(Math.max(0, Math.min(this.d.total, this.rawAt(this.scroll + (Math.max(HEAD, x) - HEAD) / this.pps))));
         else if (e.target === cv) {
           const cut = this.cutAt(x, y), hit = cut ? null : this.hit(x, y), k = hit && hit.kind;
-          cv.style.cursor = cut ? "pointer" : k === "trim" || (k === "broll" && hit.edge !== "m") ? "ew-resize" : k ? "grab" : x > HEAD ? "text" : "default";
+          cv.style.cursor = cut ? "pointer" : k === "trim" || ((k === "broll" || k === "title") && hit.edge !== "m") ? "ew-resize" : k ? "grab" : x > HEAD ? "text" : "default";
           cv.title = cut ? `${cut.kind} · ${(cut.t1 - cut.t0).toFixed(1)} s${cut.atoms.length ? " · click to bring it back" : ""}`
             : k === "trim" ? "Drag this edge to trim the part, or to open it up again."
             : k === "broll" ? (hit.edge === "m" ? "Drag to move this shot. Drag an edge to make it longer or shorter." : "Drag to make this shot longer or shorter.")
+            : k === "title" ? (hit.edge === "m" ? "Double-click to change this text. Drag to move it. Drag an edge to make it show longer or shorter." : "Drag to make this text show longer or shorter.")
             : k === "part" ? "Click to select. Drag to move this part. Drag an edge to trim it."
             : k === "cap" ? "Double-click to change the words. Click to select; Delete removes this caption. The picture and the voice stay."
             : k === "voice" ? "Click to select the voice of this part. Delete switches it off; the picture stays." : "";
@@ -169,11 +173,19 @@
         else if (Math.abs(by) < 0.02) return;
         else if (g.kind === "trim" && this.onTrim) this.onTrim(g.i, g.side, by);
         else if (g.kind === "broll" && this.onShot) this.onShot(g.id, g.edge, by);
+        else if (g.kind === "title" && this.onTitle) this.onTitle(g.id, g.edge, by);
       });
       window.addEventListener("keydown", (e) => { if (e.key === "Escape") { if (this.grab) this.grab = null; else if (this.sel) this.select(null); this.touch(); } });
       new ResizeObserver(() => this.resize()).observe(cv);
     }
     select(sel) { this.sel = sel; this.touch(); if (this.onSelect) this.onSelect(sel); }
+    /** Where a text on screen sits on the page (for the box it is typed in). */
+    titleRect(id) {
+      const t = id == null ? this.draft : (this.d.titles || []).find((x) => x.id === id && !x.hidden); if (!t) return null;
+      const r = this.cv.getBoundingClientRect(), row = this.trackY("t"), ex = (e) => HEAD + (e - this.scroll) * this.pps;
+      const x0 = Math.max(HEAD, ex(t.e0)), x1 = Math.min(this.W, ex(t.e1));
+      return { left: r.left + x0, right: r.left + Math.max(x0, x1), top: r.top + row.y, bottom: r.top + row.y + row.h };
+    }
     /** Where caption i sits on the page (for the box its words are typed in). */
     capRect(i) {
       const c = (this.d.captions || [])[i]; if (!c) return null;
@@ -186,6 +198,16 @@
     hit(x, y) {
       if (!this.d.edit || this.kk() < 0.999 || x < HEAD) return null;
       const ex = (e) => HEAD + (e - this.scroll) * this.pps;
+      if (this.inRow(y, "t")) {                               // a text on screen
+        const list = this.d.titles || [];
+        for (let k = list.length - 1; k >= 0; k--) {
+          const t = list[k]; if (t.hidden) continue;
+          const x0 = ex(t.e0), x1 = ex(t.e1); if (x < x0 - 3 || x > x1 + 3) continue;
+          const wide = x1 - x0 > 18;
+          return { kind: "title", id: t.id, edge: this.onTitle && wide && x - x0 < 6 ? "l" : this.onTitle && wide && x1 - x < 6 ? "r" : "m" };
+        }
+        return null;
+      }
       if (this.inRow(y, "b")) {
         const shots = this.d.broll || [];
         for (let k = shots.length - 1; k >= 0; k--) {
@@ -305,6 +327,25 @@
         ctx.strokeStyle = on ? "#fff" : C.broll; ctx.lineWidth = on ? 1.5 : 1; rr(ctx, x0 + 0.5, Bb.y + 2.5, w - 1, Bb.h - 5, 4); ctx.stroke();
         if (w > 44) { ctx.save(); ctx.beginPath(); ctx.rect(x0 + 2, Bb.y, w - 6, Bb.h); ctx.clip(); ctx.fillStyle = "#fff"; ctx.font = `700 9.5px ${UI}`; ctx.textBaseline = "middle"; ctx.textAlign = "left"; ctx.fillText(String(b.file).replace(/\.[^.]+$/, ""), x0 + 8, Bb.y + Bb.h / 2 + 0.5); ctx.restore(); }
         if (on && w > 18) { ctx.fillStyle = "#fff"; rr(ctx, x0 + 2, Bb.y + 6, 2.5, Bb.h - 12, 1); ctx.fill(); rr(ctx, x1 - 4.5, Bb.y + 6, 2.5, Bb.h - 12, 1); ctx.fill(); }
+      }
+      // T1: text on screen, each over the stretch of the edit it shows for
+      const Tt = this.trackY("t");
+      if (d.edit && v.k >= 0.999) for (const t of d.titles || []) {
+        if (t.hidden) continue;
+        let x0 = exx(t.e0), x1 = exx(t.e1);
+        if (g && g.on && g.kind === "title" && g.id === t.id) { const dx = g.x - g.x0; if (g.edge !== "r") x0 += dx; if (g.edge !== "l") x1 += dx; if (x1 - x0 < 6) { if (g.edge === "l") x0 = x1 - 6; else x1 = x0 + 6; } }
+        if (x1 < HEAD || x0 > right) continue;
+        const on = sel && sel.kind === "title" && sel.id === t.id, w = Math.max(3, x1 - x0);
+        ctx.fillStyle = hexA(C.title, on ? 0.95 : 0.8); rr(ctx, x0, Tt.y + 2, w, Tt.h - 4, 4); ctx.fill();
+        if (on) { ctx.strokeStyle = "#fff"; ctx.lineWidth = 2; rr(ctx, x0 - 1, Tt.y + 1, w + 2, Tt.h - 2, 5); ctx.stroke(); }
+        if (w > 26) { ctx.save(); ctx.beginPath(); ctx.rect(x0 + 2, Tt.y, w - 6, Tt.h); ctx.clip(); ctx.fillStyle = "#111"; ctx.font = `700 10px ${UI}`; ctx.textBaseline = "middle"; ctx.textAlign = "left"; ctx.fillText(t.text, x0 + 7, Tt.y + Tt.h / 2 + 0.5); ctx.restore(); }
+        if (on && w > 18) { ctx.fillStyle = "#111"; rr(ctx, x0 + 2, Tt.y + 6, 2.5, Tt.h - 12, 1); ctx.fill(); rr(ctx, x1 - 4.5, Tt.y + 6, 2.5, Tt.h - 12, 1); ctx.fill(); }
+      }
+      // a text being typed that is not saved yet: a dashed outline where it will go
+      if (this.draft && d.edit && v.k >= 0.999) {
+        const x0 = exx(this.draft.e0), w = Math.max(6, (this.draft.e1 - this.draft.e0) * this.pps);
+        ctx.save(); ctx.setLineDash([4, 3]); ctx.strokeStyle = C.title; ctx.lineWidth = 1.5; rr(ctx, x0 + 0.5, Tt.y + 2.5, w - 1, Tt.h - 5, 4); ctx.stroke(); ctx.restore();
+        ctx.fillStyle = hexA(C.title, 0.25); rr(ctx, x0, Tt.y + 2, w, Tt.h - 4, 4); ctx.fill();
       }
       if (g && g.on && g.kind === "part" && d.edit && segs[g.i]) {
         const len = (i) => this.len(i), ex = (e) => HEAD + (e - this.scroll) * this.pps;

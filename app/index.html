@@ -149,6 +149,7 @@
         <button id="tl-undo" class="ghost small" type="button" title="Step back one change: a cut, a split, a trim, a move or a setting. Shortcut: Cmd+Z">Undo</button>
         <span class="tl-sep"></span>
         <button id="tl-add" class="ghost small" type="button" title="Add another take to this video. It is listened to, cut like the rest, and put at the end, where you can drag it into place.">Add footage</button>
+        <button id="tl-text" class="ghost small" type="button" title="Put text on the picture: a title, a step, a call to action. It starts at the red line; drag it and its edges on the T1 row.">Add text</button>
         <button id="tl-broll" class="ghost small" type="button" title="Lay a clip over your voice (b-roll). It starts at the red line; drag it and its edges on the B1 row.">Add b-roll</button>
         <button id="tl-order" class="ghost small hidden" type="button" title="Put every part back in the order it was filmed.">Back to filmed order</button>
         <button id="tl-caps" class="ghost small hidden" type="button" title="Captions you deleted. Click to show every caption again."></button>
@@ -192,6 +193,7 @@
     <button id="ce-cancel" class="ghost small" type="button">Cancel</button>
   </div>
   <div class="ce-row">
+    <select id="ce-style" class="hidden" aria-label="How this text looks"></select>
     <span id="ce-note" class="dim"></span>
     <button id="ce-heard" class="ghost small hidden" type="button" title="Put back the words that were heard.">Back to what was heard</button>
   </div>
@@ -208,6 +210,11 @@
         <li><b>Split:</b> put the red line where you want the cut, press <kbd>S</kbd> or Split.</li>
         <li><b>Delete a part:</b> click it, press <kbd>Delete</kbd>. Picture, voice and captions of that part all go.</li>
         <li><b>Speed:</b> click a part, pick a speed in the menu next to Delete (0.5× to 2×).</li>
+      </ul>
+      <div><b>Text on screen</b><span>T1 row</span></div>
+      <ul>
+        <li><b>Add a title, a step or a call to action:</b> Add text. It starts at the red line. Type it, pick a look, press <kbd>Enter</kbd>.</li>
+        <li><b>Change it:</b> double-click it. <b>Move or resize:</b> drag it, or drag its edges. <kbd>Delete</kbd> removes it.</li>
       </ul>
       <div><b>Captions</b><span>C1 row</span></div>
       <ul>
@@ -234,7 +241,7 @@
         <li><b>Size, frame rate, quality:</b> EXPORT, in the panel on the right.</li>
       </ul>
     </div>
-    <p class="sheet-note">Not in Edith edit yet: cropping or reframing the picture, text and stickers, transitions.</p>
+    <p class="sheet-note">Not in Edith edit yet: cropping or reframing the picture, stickers, transitions.</p>
     <button id="gd-close" class="ghost small" type="button">Got it</button>
   </div>
 </div>

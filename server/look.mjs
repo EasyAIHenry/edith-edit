@@ -5,6 +5,7 @@ import { run } from "./util.mjs";
 import { FFMPEG } from "./media.mjs";
 
 const LOCAL = ["-protocol_whitelist", "file"];              // same guard as media.mjs: an input may only be a plain local file
+const IN = [...LOCAL, "-reinit_filter", "0"];           // and, as in media.mjs, never rebuild the filter chain when a clip changes its tags midway
 
 // What "flat" means, in 8-bit video levels (16 = black, 235 = white). All of these must be true.
 // Calibrated on four DJI D-Log takes in different rooms and one normal phone clip.
@@ -39,7 +40,7 @@ export async function measureFrames(file, times, { filter = "", pre = "", exact 
   // a correction is measured exactly as it is applied: on the 10-bit picture, before it becomes 8-bit
   const vf = [...(pre ? [pre] : []), "scale=320:-2:flags=bilinear", ...(filter ? ["format=yuv420p10le", filter] : []), "format=yuv420p", "signalstats", "metadata=mode=print:file=-"].join(",");
   const one = async (t) => {
-    const { stdout } = await run(FFMPEG, ["-nostdin", "-v", "error", ...(exact ? [] : ["-noaccurate_seek"]), "-ss", Math.max(0, t).toFixed(3), ...LOCAL, "-i", file, "-map", "0:v:0", "-an", "-frames:v", "1", "-vf", vf, "-f", "null", "-"], { allowFail: true, onSpawn: onChild });
+    const { stdout } = await run(FFMPEG, ["-nostdin", "-v", "error", ...(exact ? [] : ["-noaccurate_seek"]), "-ss", Math.max(0, t).toFixed(3), ...IN, "-i", file, "-map", "0:v:0", "-an", "-frames:v", "1", "-vf", vf, "-f", "null", "-"], { allowFail: true, onSpawn: onChild });
     const text = stdout.toString(), row = {};
     for (const k of ["YMIN", "YLOW", "YAVG", "YHIGH", "YMAX", "SATAVG", "SATHIGH", "SATMAX", "UAVG", "VAVG"]) {
       const m = text.match(new RegExp(`lavfi\\.signalstats\\.${k}=([\\d.]+)`)); if (!m) return null;

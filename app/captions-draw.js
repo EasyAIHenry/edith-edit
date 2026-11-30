@@ -99,6 +99,7 @@
     const popStep = Math.min(style.oneWord ? s.wordAge : s.age, style.pop.length - 1);
     const scale = style.pop[popStep] ?? 1;
     const lh = size * 1.16, cy = style.y * H, top = cy - (lines.length * lh) / 2 + lh / 2;
+    const sk = shadowScale(ctx);
     ctx.save();
     ctx.translate(W / 2, cy); ctx.scale(scale, scale); ctx.translate(-W / 2, -cy);
     ctx.textBaseline = "middle"; ctx.textAlign = "left"; ctx.lineJoin = "round"; ctx.miterLimit = 2;
@@ -114,7 +115,7 @@
           ctx.fill();
         }
         if (!(on && style.box)) {
-          ctx.shadowColor = "rgba(0,0,0,.5)"; ctx.shadowBlur = size * 0.12; ctx.shadowOffsetY = size * 0.05;
+          ctx.shadowColor = "rgba(0,0,0,.5)"; ctx.shadowBlur = size * 0.12 * sk; ctx.shadowOffsetY = size * 0.05 * sk;
           ctx.strokeStyle = style.stroke; ctx.lineWidth = style.strokeW * unit; ctx.strokeText(t, x, y);
           ctx.shadowColor = "transparent"; ctx.shadowBlur = 0; ctx.shadowOffsetY = 0;
         }
@@ -125,22 +126,76 @@
     ctx.restore();
   }
 
+  // A canvas shadow ignores the scale the canvas is drawn at, so the small preview got a bigger shadow than the export.
+  // This is the scale in force; shadows are multiplied by it (1 in the export).
+  const shadowScale = (ctx) => { try { const m = ctx.getTransform(); return Math.hypot(m.a, m.b) || 1; } catch (e) { return 1; } };
+  // ---- text on screen (titles): a line or two the user puts over the picture, each for a stretch of the edit ----
+  const HELV = '"Helvetica Neue", "Arial", sans-serif';
+  const TITLES = {
+    "big":    { label: "Big title", note: "Tall yellow capitals near the top", font: `"DIN Condensed", "Impact", ${HELV}`, weight: 700, size: 168, fill: "#ffe14a", stroke: "#0b0c0e", strokeW: 16, upper: true, y: 0.17, lead: 0.98 },
+    "label":  { label: "Label", note: "White words on a dark strip, top of the frame", font: HELV, weight: 800, size: 74, fill: "#ffffff", box: "#0b0c0e", boxA: 0.82, upper: false, y: 0.12, lead: 1.2 },
+    "action": { label: "Call to action", note: "Dark capitals on a lime box", font: HELV, weight: 900, size: 72, fill: "#0b0c0e", box: "#c6f432", boxA: 1, upper: true, y: 0.6, lead: 1.2 },
+    "note":   { label: "Handwritten", note: "A marker-pen line", font: `"Marker Felt", "Chalkboard SE", ${HELV}`, weight: 700, size: 92, fill: "#ffffff", stroke: "#0b0c0e", strokeW: 12, upper: false, y: 0.2, lead: 1.1 },
+  };
+  const TITLE_POP = [0.86, 0.96, 1.03, 1.0];
+  const titleStyle = (key) => TITLES[key] || TITLES.big;
+  /** Which title shows at edit frame f, and how many frames into it. -1 = none. titles: [{ text, style, f0, f1 }]. */
+  function titleAt(titles, f) { if (titles) for (let i = 0; i < titles.length; i++) if (f >= titles[i].f0 && f < titles[i].f1) return { i, age: f - titles[i].f0 }; return null; }
+  const titleKey = (titles, f) => { const t = titleAt(titles, f); return t ? `|T${t.i}:${Math.min(t.age, TITLE_POP.length - 1)}` : ""; };
+  /** Draws the title for edit frame f (if any) into ctx: up to three lines, centred, never wider than the frame. */
+  function drawTitles(ctx, W, H, titles, f) {
+    const at = titleAt(titles, f); if (!at) return;
+    const t = titles[at.i], st = titleStyle(t.style), unit = H / 1920, words = String(t.text || "").split(/\s+/).filter(Boolean).map((w) => (st.upper ? w.toUpperCase() : w));
+    if (!words.length) return;
+    let size = st.size * unit; const maxW = W * 0.86;
+    const setFont = () => { ctx.font = `${st.weight} ${size}px ${st.font}`; };
+    const wrap = () => { const lines = []; let cur = ""; for (const w of words) { const next = cur ? `${cur} ${w}` : w; if (cur && ctx.measureText(next).width > maxW) { lines.push(cur); cur = w; } else cur = next; } if (cur) lines.push(cur); return lines; };
+    setFont(); let lines = wrap();
+    const widest = () => Math.max(...lines.map((l) => ctx.measureText(l).width));
+    for (let k = 0; k < 8 && (lines.length > 3 || widest() > maxW); k++) { size *= 0.88; setFont(); lines = wrap(); }
+    if (widest() > maxW) { size *= maxW / widest(); setFont(); }          // one very long word (a link, a language without spaces): it shrinks until it fits
+    const lh = size * (st.lead || 1.15), cy = st.y * H, top = cy - ((lines.length - 1) * lh) / 2, scale = TITLE_POP[Math.min(at.age, TITLE_POP.length - 1)];
+    const k = shadowScale(ctx);
+    ctx.save();
+    ctx.translate(W / 2, cy); ctx.scale(scale, scale); ctx.translate(-W / 2, -cy);
+    ctx.textBaseline = "middle"; ctx.textAlign = "center"; ctx.lineJoin = "round"; ctx.miterLimit = 2;
+    if (st.box) {
+      const wide = Math.max(...lines.map((l) => ctx.measureText(l).width)), px = size * 0.36, py = size * 0.24, r = size * 0.2;
+      ctx.globalAlpha = st.boxA == null ? 1 : st.boxA; ctx.fillStyle = st.box; ctx.beginPath();
+      const bx = W / 2 - wide / 2 - px, by = top - lh / 2 - py + (lh - size) / 2, bw = wide + px * 2, bh = (lines.length - 1) * lh + size + py * 2;
+      if (ctx.roundRect) ctx.roundRect(bx, by, bw, bh, r); else ctx.rect(bx, by, bw, bh);
+      ctx.fill(); ctx.globalAlpha = 1;
+    }
+    lines.forEach((l, i) => {
+      const y = top + i * lh;
+      if (st.stroke) {
+        ctx.shadowColor = "rgba(0,0,0,.5)"; ctx.shadowBlur = size * 0.1 * k; ctx.shadowOffsetY = size * 0.04 * k;
+        ctx.strokeStyle = st.stroke; ctx.lineWidth = st.strokeW * unit; ctx.strokeText(l, W / 2, y);
+        ctx.shadowColor = "transparent"; ctx.shadowBlur = 0; ctx.shadowOffsetY = 0;
+      }
+      ctx.fillStyle = st.fill; ctx.fillText(l, W / 2, y);
+    });
+    ctx.restore();
+  }
+
   /** Export helper (runs in the hidden renderer page): the list of keys per frame, then PNGs for the keys asked for. */
-  function plan(caps, totalFrames, style) {
-    const keys = new Array(totalFrames), seen = new Map();
-    for (let f = 0; f < totalFrames; f++) { const k = keyAt(caps, f, style); keys[f] = k; if (!seen.has(k)) seen.set(k, f); }
+  // With titles the drawings cover the whole frame (a title can sit anywhere); with captions only, just the caption strip.
+  const layerBand = (style, H, titles) => (titles && titles.length ? { y: 0, h: H } : band(style, H));
+  function plan(caps, totalFrames, style, titles) {
+    const keys = new Array(totalFrames), seen = new Map(), any = titles && titles.length;
+    for (let f = 0; f < totalFrames; f++) { const k = any ? keyAt(caps, f, style) + titleKey(titles, f) : keyAt(caps, f, style); keys[f] = k; if (!seen.has(k)) seen.set(k, f); }
     return { keys, unique: [...seen.entries()].map(([key, frame]) => ({ key, frame })) };
   }
-  function renderStates(caps, states, W, H, style) {
-    const b = band(style, H), cv = document.createElement("canvas"); cv.width = W; cv.height = b.h;
+  function renderStates(caps, states, W, H, style, titles) {
+    const b = layerBand(style, H, titles), cv = document.createElement("canvas"); cv.width = W; cv.height = b.h;
     const ctx = cv.getContext("2d"), out = {};
     for (const s of states) {
       ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.clearRect(0, 0, W, b.h);
-      if (s.key !== "blank") { ctx.translate(0, -b.y); draw(ctx, W, H, caps, s.frame, style); }
+      if (s.key !== "blank") { ctx.translate(0, -b.y); if (titles && titles.length) drawTitles(ctx, W, H, titles, s.frame); draw(ctx, W, H, caps, s.frame, style); }
       out[s.key] = cv.toDataURL("image/png");
     }
     return out;
   }
 
-  root.EdithCaptions = { STYLES, FONTS, fontStack, fontName, fontOfName, withFont, styleOf, band, stateAt, keyAt, draw, plan, renderStates };
+  root.EdithCaptions = { STYLES, FONTS, fontStack, fontName, fontOfName, withFont, styleOf, band, layerBand, stateAt, keyAt, draw, plan, renderStates, TITLES, titleAt, drawTitles };
 })(typeof window !== "undefined" ? window : globalThis);

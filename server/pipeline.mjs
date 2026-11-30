@@ -6,12 +6,12 @@ import { EventEmitter } from "node:events";
 import * as A from "./analysis.mjs";
 import { hear } from "./listen.mjs";
 import { transcribe } from "./whisper.mjs";
-import { probe, outputFps, readVoice, makeProxy, makeFilmstrip, measureLoudness, renderCut, inspectExport, encoders, FFMPEG, fit, soundAudit, audioInfo, readEffect, noiseAudit, makeBrollPreview, frameMatch } from "./media.mjs";
+import { probe, outputFps, readVoice, makeProxy, makeFilmstrip, measureLoudness, renderCut, inspectExport, encoders, FFMPEG, fit, soundAudit, audioInfo, readEffect, noiseAudit, makeBrollPreview, frameMatch, frameMatchNear } from "./media.mjs";
 import * as Snd from "./sound.mjs";
 import { renderCaptionFrames, findBrowser } from "./capframes.mjs";
 import { findLook, lookFilter, measureFrames, lookStats, findGrade, liftFilter } from "./look.mjs";
 import { listLooks, hasLook, lookPart, matchLook, makerName } from "./looks.mjs";
-import { P, saveProject, readDecisions, writeDecisions, snapshotDecisions, cleanDecisions, DEFAULTS, exportShape, VIDEO_EXT, tidyCaption, MAX_CAPTION } from "./project.mjs";
+import { P, saveProject, readDecisions, writeDecisions, snapshotDecisions, cleanDecisions, DEFAULTS, exportShape, VIDEO_EXT, tidyCaption, MAX_CAPTION, MAX_TITLE, MAX_TITLES, TITLE_STYLES } from "./project.mjs";
 import { run, readJson, writeJson, writeText, exists, safeName } from "./util.mjs";
 
 const STEPS = [
@@ -39,7 +39,7 @@ export class Session extends EventEmitter {
     this.s = {
       steps: STEPS.map(([id, label]) => ({ id, label, status: "wait", detail: "" })),
       total: project.total || 0, fps: project.fps || null, sources: project.sources || [],
-      peaks: null, speech: [], heard: [], atoms: [], words: [], lines: [], edit: null, captions: [], stats: null, sound: null, broll: [], capWords: [], capsHidden: 0, capHeard: [],
+      peaks: null, speech: [], heard: [], atoms: [], words: [], lines: [], edit: null, captions: [], stats: null, sound: null, broll: [], titles: [], capWords: [], capsHidden: 0, capHeard: [],
       proxy: { ready: false, p: 0 }, filmstrip: null, export: { status: "none", p: 0 }, error: null, relistened: 0, model: null,
     };
     const pm = readJson(P(project.dir, "previews", "proxy.json"), {});
@@ -376,10 +376,12 @@ export class Session extends EventEmitter {
   // ---------------------------------------------------------------- b-roll: shots laid over the voice
   /** What the project knows about a b-roll file (its length, its colour, its small preview), or null. Only real files in "09 B-roll". */
   brollMeta(file) { const all = this.project.broll; return typeof file === "string" && all && Object.prototype.hasOwnProperty.call(all, file) && all[file] && typeof all[file].duration === "number" ? all[file] : null; }
-  brollColour(meta, o = this.options()) { return o.colour === "auto" || o.colour === "fix" ? lookFilter(meta.look) : ""; }
+  // Flat (log) b-roll gets the measured correction whenever colour is on, also when the footage has a look you picked:
+  // a look file is made for one camera and would spoil b-roll from anywhere else, but grey b-roll next to graded footage is worse.
+  brollColour(meta, o = this.options()) { return o.colour === "off" ? "" : lookFilter(meta.look); }
   /**
    * A clip was put into "09 B-roll": measure it and make its small preview. Returns { name, duration }.
-   * Flat (log) b-roll gets the same measured correction as the footage; a camera maker's look file is not used on b-roll.
+   * Flat (log) b-roll gets the measured correction whenever colour is on; a look file is never used on b-roll.
    */
   async addBroll(name) {
     const dir = this.project.dir, file = P(dir, "broll", name);
@@ -442,6 +444,33 @@ export class Session extends EventEmitter {
     return out;
   }
 
+  /**
+   * Where each text on screen shows in this edit. Like b-roll it is tied to a moment of the footage: it stays with those
+   * words when parts are moved, and hides while that moment is cut. One text at a time: a later one takes over.
+   */
+  titlePlan(edit, d = readDecisions(this.project)) {
+    const out = [];
+    for (const t of d.titles || []) {
+      if (!edit) continue;
+      let at = t.at + 0.0005, p = A.placeInEdit(edit.segments, edit.fps, at);
+      if (!p) {
+        let first = null; for (const sg of edit.segments) { const a = sg.f0 / edit.fps; if (a > t.at && a < t.at + t.dur - 0.2 && (first == null || a < first)) first = a; }
+        if (first != null) { at = first + 0.0005; p = A.placeInEdit(edit.segments, edit.fps, at); }
+      }
+      const dur = p ? Math.min(t.dur - Math.max(0, at - 0.0005 - t.at), edit.duration - p.e) : 0;
+      if (!p || dur < 0.2) { out.push({ id: t.id, text: t.text, style: t.style, at: t.at, hidden: true }); continue; }
+      out.push({ id: t.id, text: t.text, style: t.style, at: t.at, dur: t.dur, e0: +p.e.toFixed(4), e1: +(p.e + dur).toFixed(4) });
+    }
+    const shown = out.filter((x) => !x.hidden).sort((x, y) => x.e0 - y.e0);
+    for (let i = 0; i + 1 < shown.length; i++) if (shown[i].e1 > shown[i + 1].e0) { shown[i].e1 = shown[i + 1].e0; if (shown[i].e1 - shown[i].e0 < 0.2) { shown[i].hidden = true; delete shown[i].e0; delete shown[i].e1; } }
+    return out;
+  }
+  /** The texts that show, in edit frames and in order: what the preview and the export draw. */
+  titleFrames(edit = this.s.edit, titles = this.s.titles) {
+    if (!edit) return [];
+    return (titles || []).filter((t) => !t.hidden).sort((x, y) => x.e0 - y.e0).map((t) => ({ text: t.text, style: t.style, f0: Math.round(t.e0 * edit.fps), f1: Math.round(t.e1 * edit.fps) })).filter((t) => t.f1 > t.f0);
+  }
+
   // ---------------------------------------------------------------- the edit (instant, redone on every change)
   /** The clips that have their place in the footage. A clip copied in but not listened to yet is not part of anything. */
   placed() { return this.project.sources.filter((s) => s.offset != null); }
@@ -456,7 +485,8 @@ export class Session extends EventEmitter {
     // the export choices count only when one of them is not the usual one, so older exports are not marked out of date
   const exp = o.exportSize !== "1080" || o.exportFps !== "auto" || o.exportQuality !== "standard" ? [o.exportSize, o.exportFps, o.exportQuality] : [];
     const shots = (this.s.broll || []).filter((b) => !b.hidden).map((b) => [b.file, b.e0, b.e1, b.from]);          // counted only when there is b-roll
-    return hash(JSON.stringify([this.s.edit.segments, this.s.captions, o.captionStyle, readDecisions(this.project).captionStyleCustom, ...(ck ? [ck] : []), ...snd, ...exp, ...(shots.length ? [shots] : [])]));
+    const texts = this.titleFrames();                                                                             // counted only when there is text on screen
+    return hash(JSON.stringify([this.s.edit.segments, this.s.captions, o.captionStyle, readDecisions(this.project).captionStyleCustom, ...(ck ? [ck] : []), ...snd, ...exp, ...(shots.length ? [shots] : []), ...(texts.length ? [texts] : [])]));
   }
 
   // ---------------------------------------------------------------- sound
@@ -502,11 +532,11 @@ export class Session extends EventEmitter {
     const byKind = {};
     for (const c of edit.cuts) byKind[c.kind] = (byKind[c.kind] || 0) + (c.t1 - c.t0);
     stats.time = byKind;
-    this.s.edit = edit; this.s.captions = captions; this.s.stats = stats; this.s.sound = this.soundPlan(edit, o); this.s.broll = this.brollPlan(edit, d);
+    this.s.edit = edit; this.s.captions = captions; this.s.stats = stats; this.s.sound = this.soundPlan(edit, o); this.s.broll = this.brollPlan(edit, d); this.s.titles = this.titlePlan(edit, d);
     const dir = this.project.dir;
     // phrases: the numbers decisions.json uses (after any split), so a person or an assistant reading the folder names the right one
     const phrases = atoms.filter((a) => a.text).map((a) => ({ id: a.id, start: a.t0, end: a.t1, text: a.text, state: A.isKept(a, d.lines) ? "kept" : "cut", ...(a.auto ? { why: `${a.auto.kind}: ${a.auto.why}` } : {}) }));
-    writeJson(P(dir, "edit", "edit.json"), { note: "Written by Edith edit. Change 03 Edit/decisions.json instead.", fps, options: o, ...edit, captions, stats, phrases });
+    writeJson(P(dir, "edit", "edit.json"), { note: "Written by Edith edit. Change 03 Edit/decisions.json instead.", fps, options: o, ...edit, captions, stats, phrases, ...(this.s.titles.length ? { titles: this.s.titles } : {}) });
     // the words that are in the edit, one line each; when parts were moved, in the order they are heard
     const keptText = edit.reordered ? edit.segments.map((sg) => sg.atoms.map((id) => atoms[id].text).filter(Boolean).join(" ")).filter(Boolean).join("\n")
       : this.s.lines.map((l) => l.atoms.filter((id) => A.isKept(atoms[id], d.lines)).map((id) => atoms[id].text).join(" ")).filter(Boolean).join("\n");
@@ -516,7 +546,7 @@ export class Session extends EventEmitter {
     if (this.s.export.status === "done" && this.s.export.editHash !== this.editHash()) this.s.export.status = "stale";
     this.syncProxy(); this.syncBrollPreviews();
     if (announce) {
-      this.send("edit", { edit, captions, stats, sound: this.s.sound, decisions: d, export: this.s.export, atoms, lines: this.s.lines, broll: this.s.broll, capWords: this.s.capWords, capsHidden: this.s.capsHidden, capHeard: this.s.capHeard });
+      this.send("edit", { edit, captions, stats, sound: this.s.sound, decisions: d, export: this.s.export, atoms, lines: this.s.lines, broll: this.s.broll, titles: this.s.titles, capWords: this.s.capWords, capsHidden: this.s.capsHidden, capHeard: this.s.capHeard });
       this.describeSteps(true);
     }
   }
@@ -541,7 +571,7 @@ export class Session extends EventEmitter {
   /** A change from the window (or from an AI assistant that edited decisions.json). */
   decide(patch) {
     const d = readDecisions(this.project), before = JSON.stringify(d);
-    let again = null;
+    let again = null, made = null;
     const fpsNum = this.project.fps ? this.project.fps[0] / this.project.fps[1] : 25;
     // the edit these choices would give (used to keep a trim honest and to see whether a split does anything)
     const tryEdit = (atoms = this.s.atoms, words = this.s.words) => { const o = { ...DEFAULTS, ...this.project.options, ...d.options }; return A.buildEdit(atoms, words, { fps: fpsNum, total: this.project.total, pacing: o.pacing, punchIn: o.punchIn, decisions: d.lines, bounds: this.bounds(), order: d.order, splits: d.splits, trim: d.trim, speed: d.speed, mute: d.mute }); };
@@ -598,6 +628,32 @@ export class Session extends EventEmitter {
       d.captionText = now;
     }
     if (patch.captionText === null) delete d.captionText;
+    // titles (text on screen): { add: { text, at, dur?, style? } } | { set: { id, text?, at?, dur?, style? } } | { remove: id or [ids] }
+    if (patch.titles && typeof patch.titles === "object") {
+      let list = (d.titles || []).map((x) => ({ ...x })); const t = patch.titles;
+      const words = (v) => { const x = tidyCaption(v); return x.length <= MAX_TITLE ? x : null; };
+      if (t.add) {
+        const text = typeof t.add.text === "string" ? words(t.add.text) : "";
+        if (text === null) return { ok: false, error: `That is too long for text on screen. Keep it to ${MAX_TITLE} characters.` };
+        if (list.length >= MAX_TITLES) return { ok: false, error: `A video holds up to ${MAX_TITLES} texts. Remove one first.` };
+        if (text && sec(t.add.at) && t.add.at >= 0) {
+          let id; do { id = "t" + crypto.randomBytes(3).toString("hex"); } while (list.some((x) => x.id === id));
+          list.push({ id, text, at: t.add.at, dur: sec(t.add.dur) ? t.add.dur : 3, style: TITLE_STYLES.includes(t.add.style) ? t.add.style : "big" });
+          made = id;
+        }
+      }
+      if (t.set && typeof t.set.id === "string") {
+        const x = list.find((y) => y.id === t.set.id);
+        if (!x) return { ok: false, error: "That text is not there any more." };
+        if (typeof t.set.text === "string") { const text = words(t.set.text); if (text === null) return { ok: false, error: `That is too long for text on screen. Keep it to ${MAX_TITLE} characters.` }; if (text) x.text = text; else list = list.filter((y) => y !== x); }
+        if (sec(t.set.at) && t.set.at >= 0) x.at = t.set.at;
+        if (sec(t.set.dur) && t.set.dur > 0) x.dur = t.set.dur;
+        if (TITLE_STYLES.includes(t.set.style)) x.style = t.set.style;
+      }
+      const gone = new Set((Array.isArray(t.remove) ? t.remove : [t.remove]).filter((x) => typeof x === "string"));
+      if (gone.size) list = list.filter((x) => !gone.has(x.id));
+      d.titles = list;
+    }
     // b-roll: { add: { file, at, dur?, from? } } | { set: { id, at?, dur?, from? } } | { remove: id }
     if (patch.broll && typeof patch.broll === "object") {
       let list = (d.broll || []).map((x) => ({ ...x })); const b = patch.broll;
@@ -629,7 +685,7 @@ export class Session extends EventEmitter {
     writeDecisions(this.project, clean);
     this.rebuild(true);
     if (patch.options && ("colour" in patch.options || "look" in patch.options)) this.regrade();
-    return again ? { ok: true, again } : { ok: true };
+    return { ok: true, ...(again ? { again } : {}), ...(made ? { made } : {}) };
   }
   /** Step back one change: the choices as they were just before the last decide(). False when there is nothing to go back to. */
   undo() {
@@ -685,7 +741,7 @@ export class Session extends EventEmitter {
       this.send("export", { export: { status: "working", p: 0 } });
       // ONE picture of the edit is taken here and used for everything below, so a change made while the video renders
       // can never give captions from one edit laid over the cut of another.
-      const snap = { edit: this.s.edit, captions: this.s.captions, lines: { ...d.lines }, trim: { ...(d.trim || {}) }, broll: (this.s.broll || []).filter((b) => !b.hidden) };
+      const snap = { edit: this.s.edit, captions: this.s.captions, lines: { ...d.lines }, trim: { ...(d.trim || {}) }, broll: (this.s.broll || []).filter((b) => !b.hidden), titles: this.titleFrames() };
       if (await this.ensureGrades().catch(() => false)) this.rebuild(true);
       const segments = this.renderSegments(), editHash = this.editHash();
       if (segments.length > 1500) throw new Error("This edit has more cuts than one export can handle. Choose Natural pacing or export it in two parts.");
@@ -699,11 +755,13 @@ export class Session extends EventEmitter {
         audit = await soundAudit({ segments, fps, sound, loud, dir: P(dir, "previews") }).catch((e) => { notes.push(`The sound could not be measured first (${e.message}).`); return null; });
         if (audit && audit.lufs != null && Math.abs(audit.lufs + 14) > 0.3) sound.trimDb = Math.max(-6, Math.min(6, -14 - audit.lufs));
       }
-      if (snap.captions.length) {
-        this.step("export", "active", "Drawing the captions");
-        try { cap = await renderCaptionFrames({ captions: snap.captions, style: o.captionStyle, custom: d.captionStyleCustom, totalFrames: snap.edit.frames, width: shape.width, height: shape.height, onChild: this.track }); }
-        catch (e) { notes.push(`Captions could not be burned in (${e.message}). The .srt file is next to the video.`); }
-        if (!cap && !notes.length) notes.push("No browser was found to draw the captions, so they are in the .srt file next to the video instead.");
+      if (snap.captions.length || snap.titles.length) {
+        this.step("export", "active", snap.captions.length ? "Drawing the captions" : "Drawing the text");
+        const lost = snap.captions.length && snap.titles.length ? "The captions and the text on screen" : snap.captions.length ? "The captions" : "The text on screen", srt = snap.captions.length ? " The captions are in the .srt file next to the video." : "";
+        try { cap = await renderCaptionFrames({ captions: snap.captions, titles: snap.titles, style: o.captionStyle, custom: d.captionStyleCustom, totalFrames: snap.edit.frames, width: shape.width, height: shape.height, onChild: this.track }); }
+        catch (e) { snap.drawNote = `${lost} could not be drawn into the video (${e.message}).${srt}`; }
+        if (!cap && !snap.drawNote) snap.drawNote = `No browser was found to draw with, so the video has no ${lost.replace(/^The /, "").replace("captions and the text", "captions or text")}.${srt} Install Chrome, Edge or Brave and export again.`;
+        if (snap.drawNote) notes.push(snap.drawNote);
       }
       let n = (this.project.exports || []).length + 1;
       while (exists(P(dir, "exports", `${safeName(this.project.name)} v${n}.mp4`))) n++;
@@ -821,16 +879,22 @@ export class Session extends EventEmitter {
       list.push({ id: "readback", label: "Every word is whole", ok: share >= 0.92, detail: `${Math.round(share * 100)}% of ${plan.length} words heard back in the finished cut${changed.size ? " (parts with a changed speed or the voice off are not read back)" : ""}` });
       for (const f of [wav, P(this.project.dir, "audio", "readback.json")]) fs.rmSync(f, { force: true });
     } catch (e) { list.push({ id: "readback", label: "Every word is whole", ok: false, detail: "could not read the cut back: " + e.message }); }
-    if (snap.captions.length) list.push({ id: "captions", label: "Captions burned in", ok: !!cap, detail: cap ? `${snap.captions.length} captions, ${cap.pictures} drawings` : (notes[0] || "not burned in") });
+    if ((snap.titles || []).length) list.push({ id: "titles", label: "Text on screen", ok: !!cap, detail: cap ? `${snap.titles.length} text${snap.titles.length > 1 ? "s" : ""} drawn into the video` : (snap.drawNote || "not drawn in") });
+    if (snap.captions.length) list.push({ id: "captions", label: "Captions burned in", ok: !!cap, detail: cap ? `${snap.captions.length} captions, ${cap.pictures} drawings` : (snap.drawNote || notes[0] || "not burned in") });
     // b-roll: the middle of every shot is looked up in the finished video and compared with the same moment of the b-roll file
     if (snap.broll && snap.broll.length) {
-      const o = this.options(); let seen = 0, worst = 1;
+      const o = this.options(); let seen = 0, worst = 1, under = 0;
+      // text on screen sits where the pictures are compared: look at a moment of the shot with no text over it
+      const texts = snap.titles || [], fpsE = snap.edit.fps, clear = (e) => !texts.some((x) => e * fpsE >= x.f0 - 2 && e * fpsE < x.f1 + 2);
       for (const b of snap.broll) {
-        const mid = (b.e1 - b.e0) / 2, colour = this.brollColour(this.brollMeta(b.file) || {}, o);
-        const m = await frameMatch({ a: out, ta: b.e0 + mid, b: P(this.project.dir, "broll", b.file), tb: b.from + mid, width: info.width, height: info.height, pre: "" }).catch(() => null);
-        if (m != null) { worst = Math.min(worst, m); if (m >= (colour ? 0.35 : 0.6)) seen++; }
+        const len = b.e1 - b.e0, part = [0.5, 0.3, 0.7, 0.15, 0.85].find((q) => clear(b.e0 + len * q));
+        if (part == null) { under++; seen++; continue; }                     // text over the whole shot: nothing fair to compare
+        const mid = len * part, colour = this.brollColour(this.brollMeta(b.file) || {}, o);
+        const want = colour ? 0.35 : 0.6;
+        const m = await frameMatchNear({ a: out, ta: b.e0 + mid, b: P(this.project.dir, "broll", b.file), tb: b.from + mid, width: info.width, height: info.height, pre: "", step: 1 / fpsE, want }).catch(() => null);
+        if (m != null) { worst = Math.min(worst, m); if (m >= want) seen++; }
       }
-      list.push({ id: "broll", label: "B-roll shows where you put it", ok: seen === snap.broll.length, detail: seen === snap.broll.length ? `${seen} shot${seen > 1 ? "s" : ""} found in the finished video` : `${snap.broll.length - seen} of ${snap.broll.length} shot${snap.broll.length > 1 ? "s" : ""} could not be found in the finished video` });
+      list.push({ id: "broll", label: "B-roll shows where you put it", ok: seen === snap.broll.length, detail: seen === snap.broll.length ? `${seen - under} shot${seen - under === 1 ? "" : "s"} found in the finished video${under ? ` · ${under} under text, not compared` : ""}` : `${snap.broll.length - seen} of ${snap.broll.length} shot${snap.broll.length > 1 ? "s" : ""} could not be found in the finished video` });
     }
     if (snd) list.push(...(await this.soundChecks(snd).catch((e) => [{ id: "sound", label: "Sound checked", ok: false, detail: "could not be measured: " + e.message }])));
     const colour = await this.colourCheck(out, info).catch((e) => ({ id: "colour", label: "Colour corrected", ok: false, detail: "could not read the picture back: " + e.message }));
@@ -845,8 +909,10 @@ export class Session extends EventEmitter {
   async colourCheck(out, info) {
     const o = this.options(), fpsNum = this.project.fps[0] / this.project.fps[1];
     const at = new Map();                                        // corrected clip -> the moments to compare
+    const texts = this.titleFrames(), efps = this.s.edit.fps, clear = (e) => !texts.some((x) => e * efps >= x.f0 - 2 && e * efps < x.f1 + 2);
     for (let i = 0; i < 6; i++) {
-      const t = (info.duration * (i + 0.5)) / 6;
+      // a moment with no text over the picture, if this sixth of the video has one
+      const span = info.duration / 6, t = [0.5, 0.3, 0.7, 0.15, 0.85].map((q) => span * (i + q)).find(clear) ?? span * (i + 0.5);
       let left = t * fpsNum, raw = null;
       for (const sg of this.s.edit.segments) { const n = A.segFrames(sg); if (left < n) { raw = sg.f0 + left * (sg.speed || 1); break; } left -= n; }
       const src = raw == null ? null : this.project.sources.find((s) => raw >= s.offset && raw < s.offset + s.frames);

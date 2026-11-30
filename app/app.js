@@ -217,7 +217,7 @@
     pid = id; S = null; chain = Promise.resolve(); relistens = 0; $("#toast").classList.add("hidden");
     Object.assign(V, { live: false, replay: false, adding: false, ended: false, done: new Set(), active: null, shown: null, showCuts: false, mode: "edit", checksShown: 0, folds: new Set() });
     $("#home").classList.add("hidden"); $("#editor").classList.remove("hidden");
-    if (!tl) { tl = new EdithTimeline($("#tl")); tl.onSeek = seek; tl.onCut = toggleCut; tl.onMove = movePart; tl.onTrim = trimPart; tl.onShot = moveShot; tl.onSelect = renderTools; tl.onEdit = editCaption; }
+    if (!tl) { tl = new EdithTimeline($("#tl")); tl.onSeek = seek; tl.onCut = toggleCut; tl.onMove = movePart; tl.onTrim = trimPart; tl.onShot = moveShot; tl.onSelect = renderTools; tl.onEdit = editCaption; tl.onTitle = moveTitle; tl.onEditTitle = editTitle; }
     hideCursors();
     if (es) es.close();
     listen(id);
@@ -279,7 +279,7 @@
 
   function hydrate() {
     V.live = !!S.running && !S.edit;
-    tl.set({ total: S.total || 0, fps: fpsNum(), peaks: S.peaks, edit: S.edit, captions: S.captions, sound: S.sound, broll: S.broll || [], strip: null });
+    tl.set({ total: S.total || 0, fps: fpsNum(), peaks: S.peaks, edit: S.edit, captions: S.captions, sound: S.sound, broll: S.broll || [], titles: S.titles || [], strip: null });
     if (S.edit) { Object.assign(tl.v, { k: 1, rawIn: 1, wave: 1, marked: null, caps: Infinity, music: 1, fx: Infinity }); V.shown = null; V.done = new Set(["organise", "listen", "deadair", "retakes", "captions", "sound"]); V.checksShown = 99; }
     else { Object.assign(tl.v, { k: 0, rawIn: S.total ? 1 : 0, wave: S.peaks ? 1 : 0, marked: new Set(), caps: 0 }); V.shown = new Set(); }
     V.adding = !!S.running && !!S.edit;                  // opened while footage is being added: it shows as busy until that is done
@@ -317,16 +317,20 @@
   function renderTools() {
     const ok = !!editing();
     // the box for a caption's words stays on its caption when the edit changes under it (a colour change finishing, the user's AI): nothing typed is lost
-    if (capEditing) {
+    if (capEditing && capEditing.kind === "title" && capEditing.draft) { if (!ok) shutCapEdit(); else placeCapEdit(); }
+    else if (capEditing && capEditing.kind === "title") {
+      if (!ok || !(S.titles || []).some((t) => t.id === capEditing.id && !t.hidden)) shutCapEdit();
+      else { if (!tl.sel || tl.sel.kind !== "title" || tl.sel.id !== capEditing.id) { tl.sel = { kind: "title", id: capEditing.id }; tl.touch(); } placeCapEdit(); }
+    } else if (capEditing) {
       const at = ok ? (S.capWords || []).findIndex((w) => w.includes(capEditing.word)) : -1;
       if (at < 0) shutCapEdit();
       else { capEditing.i = at; if (!tl.sel || tl.sel.kind !== "cap" || tl.sel.i !== at) { tl.sel = { kind: "cap", i: at }; tl.touch(); } placeCapEdit(); }
     }
     const sel = tl ? tl.sel : null;
-    $("#tl-split").disabled = !ok; $("#tl-del").disabled = !ok || !sel;
-    $("#tl-words").disabled = !ok || !sel || sel.kind !== "cap";
+    $("#tl-split").disabled = !ok; $("#tl-del").disabled = !ok || !sel; $("#tl-text").disabled = !ok;
+    $("#tl-words").disabled = !ok || !sel || (sel.kind !== "cap" && sel.kind !== "title");
     const part = ok && sel && (sel.kind === "part" || sel.kind === "voice") ? S.edit.segments[sel.i] : null;
-    $("#tl-del").textContent = !sel ? "Delete" : sel.kind === "broll" ? "Remove shot" : sel.kind === "cap" ? "Delete caption" : sel.kind === "voice" ? (part && part.mute ? "Voice on" : "Voice off") : "Delete";
+    $("#tl-del").textContent = !sel ? "Delete" : sel.kind === "broll" ? "Remove shot" : sel.kind === "title" ? "Remove text" : sel.kind === "cap" ? "Delete caption" : sel.kind === "voice" ? (part && part.mute ? "Voice on" : "Voice off") : "Delete";
     // speed belongs to a part: the menu wakes up when one is selected and shows how fast it plays
     const sp = $("#tl-speed"), pick = ok && sel && sel.kind === "part" ? S.edit.segments[sel.i] : null;
     const now = String(pick && pick.speed ? pick.speed : 1);
@@ -336,8 +340,9 @@
     const cb = $("#tl-caps"), nc = S ? S.capsHidden || 0 : 0;
     cb.classList.toggle("hidden", !nc); cb.textContent = "Show deleted captions";
     // shots whose moment was cut cannot be seen on the timeline: say so, and offer to clear them
-    const lost = S && S.broll ? S.broll.filter((b) => b.hidden) : [], hb = $("#tl-hidden");
-    hb.classList.toggle("hidden", !lost.length); hb.textContent = `${lost.length} hidden shot${lost.length > 1 ? "s" : ""}`;
+    const lost = S && S.broll ? S.broll.filter((b) => b.hidden) : [], lostT = S && S.titles ? S.titles.filter((t) => t.hidden) : [], hb = $("#tl-hidden");
+    hb.classList.toggle("hidden", !lost.length && !lostT.length);
+    hb.textContent = [lost.length ? `${lost.length} hidden shot${lost.length > 1 ? "s" : ""}` : "", lostT.length ? `${lostT.length} hidden text${lostT.length > 1 ? "s" : ""}` : ""].filter(Boolean).join(", ");
   }
   /** The tools act on the edit, at the red line: from the finished video's tab, go to the edit first. */
   function onTheEdit() {
@@ -357,6 +362,7 @@
   function deleteSelected() {
     const sel = tl.sel; if (!editing() || !sel) return;
     if (sel.kind === "broll") return void decide({ broll: { remove: sel.id } }).then((ok) => ok && toast("Shot removed. Undo puts it back."));
+    if (sel.kind === "title") return void decide({ titles: { remove: sel.id } }).then((ok) => ok && toast("Text removed. Undo puts it back."));
     // a caption alone: its words lose their caption, the picture and the voice stay
     if (sel.kind === "cap") { const words = (S.capWords || [])[sel.i]; if (!words || !words.length) return; return void decide({ noCaption: { add: words } }).then((ok) => ok && toast("Caption deleted. The picture and the voice stay. Undo puts it back.")); }
     // the voice alone: off (or back on) for that part, the picture stays
@@ -372,23 +378,111 @@
     if (!editing()) return toast(V.showCuts ? "Hide the cuts first, then change the words." : "Wait until the edit has finished.");
     const cap = (S.captions || [])[i], words = (S.capWords || [])[i]; if (!cap || !words || !words.length) return;
     const box = $("#cap-edit"), inp = $("#ce-text"), heard = (S.capHeard || [])[i];
-    if (capEditing && capEditing.word === words[0]) return void inp.focus();          // already open on this caption: keep what is typed
+    if (capEditing && capEditing.kind !== "title" && capEditing.word === words[0]) return void inp.focus();          // already open on this caption: keep what is typed
     video.pause();
     capEditing = { i, word: words[0], was: cap.text, project: pid };
-    inp.value = cap.text;
+    inp.value = cap.text; inp.maxLength = 60; $("#ce-style").classList.add("hidden");
     $("#ce-heard").classList.toggle("hidden", !heard);
     $("#ce-note").textContent = heard ? `Heard: ${heard}` : "Type what this caption should say. The voice does not change.";
     box.classList.remove("hidden"); placeCapEdit();
     inp.focus(); inp.select();
   }
+  // ---- text on screen (titles): its own row on the timeline (T1), typed in the same box as caption words
+  let titleMemo = null;
+  /** The texts that show, in edit frames (what the preview draws; the export draws the same list). What is being typed shows as it is typed. */
+  function titleFrames() {
+    if (!S || !S.edit) return [];
+    const fps = S.edit.fps, c = capEditing && capEditing.kind === "title" ? capEditing : null;
+    if (!c && (!S.titles || !S.titles.length)) return [];
+    if (!c && titleMemo && titleMemo.src === S.titles) return titleMemo.out;
+    let list = (S.titles || []).filter((t) => !t.hidden).map((t) => ({ text: t.text, style: t.style, e0: t.e0, e1: t.e1, id: t.id }));
+    if (c) {
+      const text = $("#ce-text").value.trim().replace(/\s+/g, " ") || (c.draft ? "Your text" : ""), style = $("#ce-style").value || c.style;
+      if (c.draft) list.push({ text, style, e0: c.draft.e0, e1: c.draft.e1 });
+      else list = list.map((t) => (t.id === c.id ? { ...t, text: text || t.text, style } : t));
+    }
+    const out = list.sort((a, b) => a.e0 - b.e0).map((t) => ({ text: t.text, style: t.style, f0: Math.round(t.e0 * fps), f1: Math.round(t.e1 * fps) })).filter((t) => t.f1 > t.f0);
+    if (!c) titleMemo = { src: S.titles, out };
+    return out;
+  }
+  /**
+   * Add text: a box opens where the red line is and the text shows on the picture as you type. Nothing is saved until
+   * Enter, so cancelling leaves no trace. It never lands on top of another text: it starts after the one under the red line.
+   */
+  function addText() {
+    if (!editing()) return toast(V.showCuts ? "Hide the cuts first, then add text." : "Wait until the edit has finished, then add text.");
+    if (!onTheEdit()) return;
+    if (capEditing) cancelCapEdit();
+    if (!S.edit.segments.length) return toast("There is nothing in the edit to put text on.");
+    if ((S.titles || []).length >= 30) return toast("A video holds up to 30 texts. Remove one first.", true);
+    video.pause();
+    const shown = (S.titles || []).filter((t) => !t.hidden).sort((a, b) => a.e0 - b.e0), total = S.edit.duration;
+    let e = tl.rawToEdit(video.currentTime); if (e == null || !Number.isFinite(e)) e = 0;
+    e = clamp(e, 0, Math.max(0, total - Math.min(3, total)));                       // near the end: early enough to be read
+    for (const t of shown) if (e >= t.e0 - 0.05 && e < t.e1) e = t.e1;               // inside another text: straight after it
+    const next = shown.find((t) => t.e0 > e + 0.01), room = Math.min(3, (next ? next.e0 : total) - e);
+    if (room < 0.5) return toast("There is already text there. Put the red line where the picture is free and try again.");
+    const box = $("#cap-edit"), inp = $("#ce-text"), pick = $("#ce-style");
+    capEditing = { kind: "title", id: null, draft: { e0: e, e1: e + room, at: tl.editToRaw(e + 0.001), dur: +room.toFixed(3) }, was: "", style: "big", project: pid };
+    tl.draft = capEditing.draft; tl.sel = null; tl.touch();
+    inp.value = ""; inp.placeholder = "Your text"; inp.maxLength = 80;
+    pick.replaceChildren(...Object.entries(EdithCaptions.TITLES).map(([k, st]) => h("option", { value: k, selected: k === "big", title: st.note }, st.label))); pick.classList.remove("hidden");
+    $("#ce-heard").classList.add("hidden"); $("#ce-note").textContent = "Type the text. It shows on the picture as you type.";
+    box.classList.remove("hidden"); placeCapEdit();
+    video.currentTime = tl.editToRaw(Math.min(e + 0.25, e + room - 0.05));           // a moment into it, so the text is on the picture at full size
+    inp.focus(); renderTools();
+  }
+  function editTitle(id) {
+    if (!editing()) return;
+    const t = (S.titles || []).find((x) => x.id === id && !x.hidden); if (!t) return;
+    const box = $("#cap-edit"), inp = $("#ce-text"), pick = $("#ce-style");
+    if (capEditing && capEditing.kind === "title" && capEditing.id === id) return void inp.focus();
+    if (capEditing) cancelCapEdit();
+    video.pause();
+    capEditing = { kind: "title", id, was: t.text, style: t.style, project: pid };
+    inp.value = t.text; inp.placeholder = ""; inp.maxLength = 80;
+    pick.replaceChildren(...Object.entries(EdithCaptions.TITLES).map(([k, st]) => h("option", { value: k, selected: k === t.style, title: st.note }, st.label))); pick.classList.remove("hidden");
+    $("#ce-heard").classList.add("hidden"); $("#ce-note").textContent = "Text on the picture. Pick how it looks.";
+    box.classList.remove("hidden"); placeCapEdit();
+    const e = tl.rawToEdit(video.currentTime); if (e == null || e < t.e0 + 0.15 || e >= t.e1) video.currentTime = tl.editToRaw(Math.min(t.e0 + 0.25, t.e1 - 0.05));
+    inp.focus(); inp.select();
+  }
+  /** A text dragged on the timeline: its middle moves it, an edge makes it show longer or shorter. */
+  function moveTitle(id, edge, by) {
+    if (!editing()) return;
+    const t = (S.titles || []).find((x) => x.id === id && !x.hidden); if (!t) return;
+    const len = t.e1 - t.e0, set = { id };
+    if (edge === "m") set.at = tl.editToRaw(clamp(t.e0 + by, 0, Math.max(0, S.edit.duration - 0.3)) + 0.001);
+    else if (edge === "r") { set.at = tl.editToRaw(t.e0 + 0.001); set.dur = +clamp(len + by, 0.3, 120).toFixed(3); }     // where it starts goes too: its own moment may have been cut
+    else { const d = clamp(by, -t.e0, len - 0.3); set.at = tl.editToRaw(t.e0 + d + 0.001); set.dur = +(len - d).toFixed(3); }
+    decide({ titles: { set } });
+  }
   function placeCapEdit() {
-    const box = $("#cap-edit"), r = (capEditing && tl.capRect(capEditing.i)) || { left: 120, top: window.innerHeight - 260 };
+    const box = $("#cap-edit"), r = (capEditing && (capEditing.kind === "title" ? tl.titleRect(capEditing.id) : tl.capRect(capEditing.i))) || { left: 120, top: window.innerHeight - 260 };
     box.style.left = `${clamp(r.left - 10, 10, window.innerWidth - box.offsetWidth - 10)}px`;
     box.style.top = `${Math.max(10, r.top - box.offsetHeight - 8)}px`;
   }
-  function shutCapEdit() { if (!capEditing) return; capEditing = null; $("#cap-edit").classList.add("hidden"); if (document.activeElement && document.activeElement.closest && document.activeElement.closest("#cap-edit")) document.activeElement.blur(); }
+  /** Cancel: the box shuts. A text that was only just added and never typed over is taken away again. */
+  function cancelCapEdit() { shutCapEdit(); }
+  /** A click somewhere else: a new text that was typed is kept (it would be a shame to lose it); anything else is left as it was. */
+  function clickAwayCapEdit() {
+    const c = capEditing; if (!c) return;
+    if (c.kind === "title" && c.draft && $("#ce-text").value.trim()) return void saveCaption($("#ce-text").value);
+    shutCapEdit();
+  }
+  function shutCapEdit() { if (!capEditing) return; capEditing = null; if (tl && tl.draft) { tl.draft = null; tl.touch(); } $("#ce-text").placeholder = ""; $("#cap-edit").classList.add("hidden"); if (document.activeElement && document.activeElement.closest && document.activeElement.closest("#cap-edit")) document.activeElement.blur(); }
   async function saveCaption(text) {
     const c = capEditing; if (!c || c.busy || c.project !== pid) return;
+    if (c.kind === "title") {
+      const words = String(text || "").trim().replace(/\s+/g, " "), style = $("#ce-style").value, project = pid;
+      if (c.draft ? !words : words === c.was && style === c.style) return shutCapEdit();
+      c.busy = true;
+      let r; try { r = await api(`/api/projects/${enc(project)}/decide`, { method: "POST", body: { titles: c.draft ? { add: { text: words, at: c.draft.at, dur: c.draft.dur, style } } : { set: { id: c.id, text: words, style } } } }); } catch (e) { c.busy = false; return toast(e.message, true); }
+      if (capEditing === c) shutCapEdit();
+      if (pid !== project) return;
+      if (r.made) { for (let k = 0; k < 40 && S && pid === project && !(S.titles || []).some((t) => t.id === r.made); k++) await new Promise((res) => setTimeout(res, 50)); if (S && pid === project && (S.titles || []).some((t) => t.id === r.made && !t.hidden)) tl.select({ kind: "title", id: r.made }); }
+      return void toast(words ? "Text set. Drag it on the T1 row to move it; drag its edges to change how long it shows." : "Text removed. Undo puts it back.");
+    }
     if (text != null) { text = text.trim().replace(/\s+/g, " "); if (text === c.was) return shutCapEdit(); }
     c.busy = true;
     const project = pid;
@@ -423,7 +517,7 @@
     const b = (S.broll || []).find((x) => x.id === id && !x.hidden); if (!b) return;
     const len = b.e1 - b.e0, set = { id };
     if (edge === "m") set.at = tl.editToRaw(clamp(b.e0 + by, 0, Math.max(0, S.edit.duration - 0.3)) + 0.001);
-    else if (edge === "r") set.dur = +clamp(len + by, 0.3, b.length - b.from).toFixed(3);
+    else if (edge === "r") { set.at = tl.editToRaw(b.e0 + 0.001); set.from = +b.from.toFixed(3); set.dur = +clamp(len + by, 0.3, b.length - b.from).toFixed(3); }
     else { const d = clamp(by, -Math.min(b.from, b.e0), len - 0.3); set.at = tl.editToRaw(b.e0 + d + 0.001); set.from = +(b.from + d).toFixed(3); set.dur = +(len - d).toFixed(3); }
     decide({ broll: { set } });
   }
@@ -570,7 +664,7 @@
     decide({ lines });
   }
   function applyEdit() {
-    tl.set({ edit: S.edit, captions: S.captions, sound: S.sound, broll: S.broll || [] });
+    tl.set({ edit: S.edit, captions: S.captions, sound: S.sound, broll: S.broll || [], titles: S.titles || [] });
     Object.assign(tl.v, { marked: null, caps: Infinity, rawIn: 1, wave: 1, music: 1, fx: Infinity }); if (!V.showCuts) tl.v.k = 1;
     V.shown = null; tl.fit(); playSeg = -1; V.ended = false;
     const top = $("#t-body").scrollTop; renderTranscript(); $("#t-body").scrollTop = top;
@@ -787,7 +881,7 @@
   }
   async function animEdit() {
     swarm.hide([...team("read"), ...team("listen")]);
-    tl.set({ edit: S.edit, captions: S.captions, sound: S.sound, broll: S.broll || [] }); Object.assign(tl.v, { k: 0, marked: new Set(), caps: 0, scan: null, rawIn: 1, wave: 1, music: 0, fx: 0 }); tl.fit();
+    tl.set({ edit: S.edit, captions: S.captions, sound: S.sound, broll: S.broll || [], titles: S.titles || [] }); Object.assign(tl.v, { k: 0, marked: new Set(), caps: 0, scan: null, rawIn: 1, wave: 1, music: 0, fx: 0 }); tl.fit();
     V.shown = new Set(); $("#t-body").classList.remove("quiet"); renderTranscript(); $("#t-body").scrollTop = 0; renderTop(); renderInfo();
     const dead = [], re = [];
     S.edit.cuts.forEach((c, i) => (["repeat", "false start", "retake", "your cut"].includes(c.kind) ? re : dead).push(i));
@@ -991,9 +1085,12 @@
     const rate = si >= 0 && segs[si].speed ? segs[si].speed : 1; if (video.playbackRate !== rate) video.playbackRate = rate;
     video.muted = si >= 0 && !!segs[si].mute;
     showShot(ef != null ? ef / fps : null);
+    const texts = ef != null && tl.v.caps > 0 ? titleFrames() : [];
+    if (texts.length || (ef != null && S.captions.length && tl.v.caps > 0)) cctx.scale(cc.width / 1080, cc.height / 1920);
+    if (texts.length) EdithCaptions.drawTitles(cctx, 1080, 1920, texts, Math.floor(ef));          // text on screen, under the captions (as in the export)
     if (ef != null && S.captions.length && tl.v.caps > 0) {
       const o = { ...S.project.options, ...(S.decisions.options || {}) }, style = EdithCaptions.styleOf(o.captionStyle, S.decisions.captionStyleCustom);
-      cctx.scale(cc.width / 1080, cc.height / 1920); EdithCaptions.draw(cctx, 1080, 1920, S.captions, Math.floor(ef), style);
+      EdithCaptions.draw(cctx, 1080, 1920, S.captions, Math.floor(ef), style);
       const st = EdithCaptions.stateAt(S.captions, Math.floor(ef)); tl.v.now = st ? st.ci : -1;
     } else tl.v.now = -1;
     const cut = si < 0 ? S.edit.cuts.find((c) => t >= c.t0 && t < c.t1) : null;
@@ -1044,15 +1141,17 @@
     });
     video.addEventListener("loadeddata", () => { delete video.dataset.again; });
     $("#tl-del").addEventListener("click", deleteSelected);
-    $("#tl-words").addEventListener("click", () => { if (tl.sel && tl.sel.kind === "cap") editCaption(tl.sel.i); });
+    $("#tl-words").addEventListener("click", () => { if (tl.sel && tl.sel.kind === "cap") editCaption(tl.sel.i); else if (tl.sel && tl.sel.kind === "title") editTitle(tl.sel.id); });
+    $("#tl-text").addEventListener("click", addText);
+    $("#ce-style").addEventListener("change", () => $("#ce-text").focus());       // the preview repaints every frame, so the new look shows at once
     $("#ce-save").addEventListener("click", () => saveCaption($("#ce-text").value));
-    $("#ce-cancel").addEventListener("click", shutCapEdit);
+    $("#ce-cancel").addEventListener("click", cancelCapEdit);
     $("#ce-heard").addEventListener("click", () => saveCaption(null));
     $("#ce-text").addEventListener("keydown", (e) => { if (e.isComposing || e.keyCode === 229) return; if (e.key === "Enter") { e.preventDefault(); e.stopPropagation(); saveCaption($("#ce-text").value); } });
     // while the box is open the keys belong to it: Escape shuts it, and nothing typed or pressed in it reaches the timeline's shortcuts
-    $("#cap-edit").addEventListener("keydown", (e) => { if (e.key === "Escape" && !e.isComposing) { e.preventDefault(); shutCapEdit(); } e.stopPropagation(); });
-    $("#cap-edit").addEventListener("mousedown", (e) => { if (!e.target.closest("input, button")) { e.preventDefault(); $("#ce-text").focus(); } });
-    window.addEventListener("mousedown", (e) => { if (capEditing && !e.target.closest("#cap-edit") && e.target.id !== "tl-words") shutCapEdit(); }, true);
+    $("#cap-edit").addEventListener("keydown", (e) => { if (e.key === "Escape" && !e.isComposing) { e.preventDefault(); cancelCapEdit(); } e.stopPropagation(); });
+    $("#cap-edit").addEventListener("mousedown", (e) => { if (!e.target.closest("input, button, select")) { e.preventDefault(); $("#ce-text").focus(); } });
+    window.addEventListener("mousedown", (e) => { if (capEditing && !capEditing.busy && !e.target.closest("#cap-edit") && e.target.id !== "tl-words" && e.target.id !== "tl-text") clickAwayCapEdit(); }, true);
     window.addEventListener("resize", shutCapEdit);
     $("#tl-broll").addEventListener("click", () => addBroll(null));
     $("#tl-speed").addEventListener("change", (e) => { const v = Number(e.target.value); e.target.blur(); setSpeed(v); });   // blur: Space, S, Delete and Cmd+Z work again at once
@@ -1062,12 +1161,16 @@
     $("#gd-close").addEventListener("click", shutGuide);
     guide.addEventListener("click", (e) => { if (e.target === guide) shutGuide(); });
     window.addEventListener("keydown", (e) => { if (e.key === "Escape" && !guide.classList.contains("hidden")) shutGuide(); });
-    $("#tl-hidden").addEventListener("click", () => { const ids = (S && S.broll ? S.broll : []).filter((b) => b.hidden).map((b) => b.id); if (ids.length) decide({ broll: { remove: ids } }).then((ok) => ok && toast(`${ids.length} hidden shot${ids.length > 1 ? "s" : ""} removed. Undo puts ${ids.length > 1 ? "them" : "it"} back.`)); });
+    $("#tl-hidden").addEventListener("click", () => {
+      const ids = (S && S.broll ? S.broll : []).filter((b) => b.hidden).map((b) => b.id), tids = (S && S.titles ? S.titles : []).filter((t) => t.hidden).map((t) => t.id), n = ids.length + tids.length;
+      if (n) decide({ ...(ids.length ? { broll: { remove: ids } } : {}), ...(tids.length ? { titles: { remove: tids } } : {}) }).then((ok) => ok && toast(`${n} hidden item${n > 1 ? "s" : ""} removed. Undo puts ${n > 1 ? "them" : "it"} back.`));
+    });
     $("#broll-input").addEventListener("change", () => { const f = $("#broll-input").files[0]; $("#broll-input").value = ""; if (f) addBroll(f); });
     window.addEventListener("keydown", (e) => {
       if (capEditing || $("#editor").classList.contains("hidden") || /INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName) || document.querySelector(".sheet:not(.hidden)")) return;
       if ((e.key === "Delete" || e.key === "Backspace") && tl && tl.sel) { e.preventDefault(); deleteSelected(); }
       else if (e.key === "Enter" && tl && tl.sel && tl.sel.kind === "cap" && document.activeElement.tagName !== "BUTTON") { e.preventDefault(); editCaption(tl.sel.i); }
+      else if (e.key === "Enter" && tl && tl.sel && tl.sel.kind === "title" && document.activeElement.tagName !== "BUTTON") { e.preventDefault(); editTitle(tl.sel.id); }
       else if ((e.key === "s" || e.key === "S") && !e.metaKey && !e.ctrlKey && !e.altKey) { e.preventDefault(); splitHere(); }
       else if ((e.key === "z" || e.key === "Z") && (e.metaKey || e.ctrlKey) && !e.shiftKey) { e.preventDefault(); $("#tl-undo").click(); }
     });
