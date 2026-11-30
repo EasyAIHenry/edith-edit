@@ -199,6 +199,42 @@ async function api(req, res, url) {
     s.extend().catch((e) => s.send("note", {}, { text: e.message, bad: true }));
     return json(res, 200, { ok: true });
   }
+  // ---- b-roll: a clip to lay over the voice. It is copied into "09 B-roll", measured, and given a small preview.
+  if (action === "broll" && (req.method === "PUT" || req.method === "POST")) {
+    if (s.running || s.exporting) return busy();
+    const folder = P(s.project.dir, "broll"); fs.mkdirSync(folder, { recursive: true });
+    if (fs.readdirSync(folder).length >= 60) return json(res, 400, { error: "That folder already holds 60 files. Remove some first." });
+    const free = (clean) => { let name = clean, n = 2; while (exists(path.join(folder, name))) name = `${path.basename(clean, path.extname(clean))} ${n++}${path.extname(clean)}`; return name; };
+    const notVideo = (clean) => json(res, 400, { error: `${clean} is not a video file Edith reads (MP4, MOV, M4V, MKV, AVI, MTS or WEBM).` });
+    let name;
+    if (req.method === "PUT") {                                                      // dragged or chosen in the browser: the bytes arrive here
+      const clean = safeName(url.searchParams.get("name") || "", "b-roll.mp4");
+      if (!VIDEO_EXT.has(path.extname(clean).toLowerCase())) return notVideo(clean);
+      if (Number(req.headers["content-length"] || 0) > MAX_UPLOAD) return json(res, 413, { error: "That clip is too big to copy in." });
+      name = free(clean); const dest = path.join(folder, name), stream = fs.createWriteStream(dest, { flags: "wx" });
+      let mine = false; stream.on("open", () => { mine = true; });
+      await new Promise((resolve, reject) => {
+        let got = 0, quiet = null;
+        const alive = () => { clearTimeout(quiet); quiet = setTimeout(() => reject(new Error("The copy stalled: nothing arrived for 90 seconds.")), 90000); };
+        alive();
+        req.on("data", (c) => { got += c.length; alive(); if (got > MAX_UPLOAD) reject(new Error("That clip is too big to copy in.")); });
+        req.pipe(stream); stream.on("finish", () => { clearTimeout(quiet); resolve(); }); stream.on("error", reject); req.on("aborted", () => reject(new Error("Upload stopped.")));
+      }).catch((e) => { stream.destroy(); req.destroy(); if (mine) fs.rmSync(dest, { force: true }); throw e; });
+      // the same clip again (same name, same size, already measured): use the one that is there
+      if (name !== clean && s.brollMeta(clean) && exists(path.join(folder, clean)) && fs.statSync(path.join(folder, clean)).size === fs.statSync(dest).size) { fs.rmSync(dest, { force: true }); return json(res, 200, { name: clean, duration: s.brollMeta(clean).duration }); }
+    } else {                                                                         // named by where it is on this Mac: copied in (an instant clone on the same drive)
+      if (req.edithRemote) return onThisMac();
+      const body = await readBody(req), src = path.resolve(String(body.path || ""));
+      if (!exists(src) || !fs.statSync(src).isFile()) return json(res, 400, { error: `Can't find ${path.basename(src)}.` });
+      const clean = safeName(path.basename(src), "b-roll.mp4");
+      if (!VIDEO_EXT.has(path.extname(clean).toLowerCase())) return notVideo(clean);
+      if (s.brollMeta(clean) && exists(path.join(folder, clean)) && fs.statSync(path.join(folder, clean)).size === fs.statSync(src).size) return json(res, 200, { name: clean, duration: s.brollMeta(clean).duration });   // already in the project
+      name = free(clean);
+      await fs.promises.copyFile(src, path.join(folder, name), fs.constants.COPYFILE_EXCL | fs.constants.COPYFILE_FICLONE);
+    }
+    try { return json(res, 200, await s.addBroll(name)); }
+    catch (e) { return json(res, 400, { error: e.message }); }
+  }
   if (req.method === "GET" && action === "state") return json(res, 200, s.snapshot());
   if (req.method === "GET" && action === "events") {
     res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-store", Connection: "keep-alive" });
@@ -213,7 +249,8 @@ async function api(req, res, url) {
   if (req.method === "POST" && action === "decide") {
     const body = await readBody(req);
     if (body.options) body.options = cleanOptions(body.options);
-    s.decide(body); return json(res, 200, { ok: true });
+    const r = s.decide(body);
+    return r && r.ok === false ? json(res, 400, { error: r.error || "That change could not be made." }) : json(res, 200, { ok: true });
   }
   if (req.method === "POST" && action === "undo") return json(res, 200, { ok: s.undo() });
   if (req.method === "POST" && action === "export") { if (s.running || s.exporting) return json(res, 409, { error: "Still working on the last one." }); s.export().catch((e) => s.fail(e)); return json(res, 200, { ok: true }); }
@@ -243,6 +280,10 @@ function media(req, res, url) {
   let file = null;
   if (parts[2] === "proxy.mp4") file = P(project.dir, "previews", "proxy.mp4");
   else if (parts[2] === "filmstrip.jpg") file = P(project.dir, "previews", "filmstrip.jpg");
+  else if (parts[2] === "broll" && parts[3]) {                                          // the small preview of a b-roll clip, by the clip's name
+    const meta = project.broll && Object.prototype.hasOwnProperty.call(project.broll, parts[3]) ? project.broll[parts[3]] : null;
+    if (meta && typeof meta.preview === "string" && /^broll-[0-9a-f]{16}\.mp4$/.test(meta.preview)) file = P(project.dir, "previews", meta.preview);
+  }
   else if (parts[2] === "export" && parts[3]) { file = P(project.dir, "exports", safeName(parts[3])); if (![".mp4", ".srt"].includes(path.extname(file).toLowerCase())) file = null; }
   if (!file || !inside(project.dir, file)) { res.writeHead(404); return res.end("Not found"); }
   sendFile(req, res, file);

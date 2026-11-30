@@ -5,7 +5,7 @@ import path from "node:path";
 import { run, safeName, inside, readJson, writeJson, writeText, ymd, exists } from "./util.mjs";
 
 export const PROJECTS_DIR = path.resolve(process.env.EDITH_PROJECTS_DIR || path.join(os.homedir(), "Movies", "Edith edit"));
-export const FOLDERS = { footage: "00 Footage", audio: "01 Audio", transcript: "02 Transcript", edit: "03 Edit", previews: "04 Previews", exports: "05 Exports", styles: "06 Styles", music: "07 Music", sfx: "08 Sound effects" };
+export const FOLDERS = { footage: "00 Footage", audio: "01 Audio", transcript: "02 Transcript", edit: "03 Edit", previews: "04 Previews", exports: "05 Exports", styles: "06 Styles", music: "07 Music", sfx: "08 Sound effects", broll: "09 B-roll" };
 export const VIDEO_EXT = new Set([".mp4", ".mov", ".m4v", ".mkv", ".avi", ".mts", ".webm"]);
 
 export const DEFAULTS = { pacing: "tight", captionStyle: "lime-pop", punchIn: true, names: "", script: "", goal: "", captions: true,
@@ -34,6 +34,7 @@ This folder is your project. Edith edit made it and keeps everything for this vi
 | 06 Styles | Caption looks made for this project. |
 | 07 Music | A music track of your own, if you add one. It plays quietly under your voice. |
 | 08 Sound effects | Sound effects of your own, if you add any. |
+| 09 B-roll | Clips you laid over your voice with "Add b-roll", if any. |
 
 Your raw clips are never changed. To start over, delete the folders 01 to 05 and keep \`00 Footage\` and \`project.json\`, then open the project again.
 
@@ -57,10 +58,18 @@ Only \`03 Edit/decisions.json\`. It is small and safe to edit:
 }
 \`\`\`
 
-- \`lines\`: keys are phrase ids from \`02 Transcript/lines.json\` (the \`atoms\` list: id, start, end, text, and \`auto\`
-  when the app already cut it and why). \`"cut"\` removes a phrase, \`"keep"\` brings back one the app cut. Leave a phrase
+- \`lines\`: keys are phrase ids from the \`phrases\` list in \`03 Edit/edit.json\` (id, start, end, text, kept or cut, and
+  why when the app cut it; read it fresh, the app rewrites it after every change, and a split renumbers the phrases). \`"cut"\` removes a phrase, \`"keep"\` brings back one the app cut. Leave a phrase
   out to accept the app's choice. Cuts only ever fall in the silence between phrases, so you cannot cut through a word.
 - \`wordFixes\`: caption spelling, heard word (lower case) to the right spelling.
+- Cuts made by hand (only there when used). \`splits\`: moments of the footage, in seconds, where a part was split in
+  two; a split inside a phrase makes two phrases, so the phrase ids after it go up by one (the app renumbers \`lines\`,
+  \`order\` and \`trim\` when it splits; if you add a split by hand, renumber them yourself or use the app). \`trim\`: phrase id
+  to \`[seconds off the start, seconds off the end]\` of the part that phrase begins or ends; a negative number opens the
+  part up (3 seconds at most, never into another kept phrase).
+- \`broll\` (shots laid over the voice): a list of \`{ "id": "b1", "file": "name.mp4", "at": 12.4, "dur": 3, "from": 0 }\`.
+  \`file\` is a clip the user added with "Add b-roll" (it is in \`09 B-roll\`); \`at\` is the moment of the footage, in
+  seconds, the shot starts on; \`dur\` is how long it shows; \`from\` is where in the b-roll clip it starts. Picture only.
 - \`order\` (only there when parts were moved): every phrase id, in the order the phrases play. Leave it out, or delete
   it, to play everything in the order it was filmed. A list that repeats or skips an id is ignored.
 - \`options.pacing\`: \`tight\` or \`natural\`. \`options.captionStyle\`: \`lime-pop\`, \`clean\`, \`one-word\` or \`boxed\`.
@@ -241,6 +250,29 @@ export function cleanDecisions(d) {
   // the order the phrases play in: a list of phrase ids. Whether it fits the phrases is checked where it is used (playOrder).
   const order = obj(d).order;
   if (Array.isArray(order) && order.length && order.length <= 20000 && order.every((v) => Number.isInteger(v) && v >= 0 && v < 1000000)) out.order = order.slice();
+  // cuts made by hand. splits: moments of the footage (seconds) where the user split a part in two.
+  // trim: phrase id -> [seconds off the start, seconds off the end] of the part it begins or ends (negative opens the part up).
+  const fin = (v) => typeof v === "number" && Number.isFinite(v), r3 = (v) => Math.round(v * 1000) / 1000;
+  const splits = obj(d).splits;
+  if (Array.isArray(splits)) { const s = [...new Set(splits.filter((v) => fin(v) && v > 0 && v < 1000000).map(r3))].sort((a, b) => a - b).slice(0, 2000); if (s.length) out.splits = s; }
+  const trim = {};
+  for (const [k, v] of Object.entries(obj(obj(d).trim)).slice(0, 5000)) {
+    if (!/^\d{1,6}$/.test(k) || !Array.isArray(v) || v.length !== 2 || !fin(v[0]) || !fin(v[1])) continue;
+    const a = r3(Math.max(-3, Math.min(600, v[0]))), b = r3(Math.max(-3, Math.min(600, v[1])));
+    if (Math.abs(a) >= 0.005 || Math.abs(b) >= 0.005) trim[k] = [a, b];
+  }
+  if (Object.keys(trim).length) out.trim = trim;
+  // b-roll: shots laid over the voice. file = a name inside "09 B-roll" (never a path), at = the moment of the footage it
+  // starts on, dur = how long it shows, from = where in the b-roll file it starts.
+  const broll = [], seen = new Set();
+  for (const b of (Array.isArray(obj(d).broll) ? obj(d).broll : []).slice(0, 60)) {
+    const x = obj(b);
+    if (typeof x.id !== "string" || !/^[a-z0-9]{1,12}$/.test(x.id) || seen.has(x.id)) continue;
+    if (typeof x.file !== "string" || !x.file || x.file.length > 200 || /[\/\\\u0000-\u001f]/.test(x.file) || x.file.startsWith(".")) continue;
+    if (!fin(x.at) || x.at < 0 || x.at > 1000000 || !fin(x.dur)) continue;
+    seen.add(x.id); broll.push({ id: x.id, file: x.file, at: r3(x.at), dur: r3(Math.max(0.3, Math.min(120, x.dur))), from: fin(x.from) ? r3(Math.max(0, Math.min(100000, x.from))) : 0 });
+  }
+  if (broll.length) out.broll = broll;
   return out;
 }
 export function readDecisions(project) { return cleanDecisions(readJson(P(project.dir, "edit", "decisions.json"), {})); }

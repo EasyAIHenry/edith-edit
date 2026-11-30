@@ -6,12 +6,12 @@ import { EventEmitter } from "node:events";
 import * as A from "./analysis.mjs";
 import { hear } from "./listen.mjs";
 import { transcribe } from "./whisper.mjs";
-import { probe, outputFps, readVoice, makeProxy, makeFilmstrip, measureLoudness, renderCut, inspectExport, encoders, FFMPEG, fit, soundAudit, audioInfo, readEffect, noiseAudit } from "./media.mjs";
+import { probe, outputFps, readVoice, makeProxy, makeFilmstrip, measureLoudness, renderCut, inspectExport, encoders, FFMPEG, fit, soundAudit, audioInfo, readEffect, noiseAudit, makeBrollPreview, frameMatch } from "./media.mjs";
 import * as Snd from "./sound.mjs";
 import { renderCaptionFrames, findBrowser } from "./capframes.mjs";
 import { findLook, lookFilter, measureFrames, lookStats, findGrade, liftFilter } from "./look.mjs";
 import { listLooks, hasLook, lookPart, matchLook, makerName } from "./looks.mjs";
-import { P, saveProject, readDecisions, writeDecisions, snapshotDecisions, cleanDecisions, DEFAULTS, exportShape } from "./project.mjs";
+import { P, saveProject, readDecisions, writeDecisions, snapshotDecisions, cleanDecisions, DEFAULTS, exportShape, VIDEO_EXT } from "./project.mjs";
 import { run, readJson, writeJson, writeText, exists, safeName } from "./util.mjs";
 
 const STEPS = [
@@ -39,10 +39,11 @@ export class Session extends EventEmitter {
     this.s = {
       steps: STEPS.map(([id, label]) => ({ id, label, status: "wait", detail: "" })),
       total: project.total || 0, fps: project.fps || null, sources: project.sources || [],
-      peaks: null, speech: [], heard: [], atoms: [], words: [], lines: [], edit: null, captions: [], stats: null, sound: null,
+      peaks: null, speech: [], heard: [], atoms: [], words: [], lines: [], edit: null, captions: [], stats: null, sound: null, broll: [],
       proxy: { ready: false, p: 0 }, filmstrip: null, export: { status: "none", p: 0 }, error: null, relistened: 0, model: null,
     };
     const pm = readJson(P(project.dir, "previews", "proxy.json"), {});
+    this.base = { atoms: [], words: [] };                        // the phrases and words as they were heard (lines.json); this.s holds them after the user's splits
     this.proxyKey = pm.colour || "";                             // the colour the saved preview was made with
     this.proxyFrames = Number.isInteger(pm.frames) ? pm.frames : null;   // how much footage it holds (null: made before footage could be added)
     this.sweep();
@@ -87,6 +88,7 @@ export class Session extends EventEmitter {
     const dir = this.project.dir;
     const lines = readJson(P(dir, "transcript", "lines.json"));
     if (!lines) return;
+    this.base = { atoms: lines.atoms, words: lines.words };
     this.s.atoms = lines.atoms; this.s.words = lines.words; this.s.model = lines.model; this.s.relistened = lines.relistened || 0;
     this.s.lines = A.buildLines(this.s.atoms, this.s.words, this.bounds());
     this.s.peaks = readJson(P(dir, "previews", "peaks.json"));
@@ -280,6 +282,7 @@ export class Session extends EventEmitter {
         else if (stage === "relisten") this.send("relisten", {}, { line: d });
       } });
     if (res.words.length < 3) throw new Error("I couldn't hear anyone talking in this footage. Edith cuts by the voice, so it needs speech.");
+    this.base = { atoms: res.atoms, words: res.words };
     this.s.atoms = res.atoms; this.s.words = res.words; this.s.model = res.model; this.s.relistened = res.relistened;
     this.s.lines = A.buildLines(res.atoms, res.words, this.bounds());
     writeJson(P(this.project.dir, "transcript", "lines.json"), { model: res.model, relistened: res.relistened, levels: res.stats, atoms: res.atoms, words: res.words });
@@ -336,7 +339,7 @@ export class Session extends EventEmitter {
       if (!res.words.length) throw new Error(`I couldn't hear anyone talking in ${good.length === 1 ? good[0].src.name : "those clips"}. Edith cuts by the voice, so a clip needs speech to be added.`);
       // ---- from here the project changes. The new phrases and words take the next free numbers and sit after the old footage in time.
       committed = true;
-      const a0 = this.s.atoms.length, w0 = this.s.words.length;
+      const a0 = this.base.atoms.length, w0 = this.base.words.length;
       const atoms = res.atoms.map((a) => ({ ...a, id: a.id + a0, t0: +(a.t0 + t0).toFixed(3), t1: +(a.t1 + t0).toFixed(3), words: a.words.map((wi) => wi + w0), auto: null, flag: null, maybe: null }));
       const words = res.words.map((w) => ({ ...w, t0: w.t0 + t0, t1: w.t1 + t0, atom: w.atom + a0 }));
       const batch = Math.max(0, ...this.project.sources.map((x) => x.batch || 0)) + 1, added = new Set(good.map((g) => g.src));
@@ -344,21 +347,20 @@ export class Session extends EventEmitter {
       // the clips are listed in the order they sit in the footage (the preview is joined in that order)
       this.project.sources = [...this.project.sources.filter((x) => !added.has(x)), ...good.map((g) => g.src)];
       this.project.totalFrames = f0 + frames; this.project.total = this.project.totalFrames / fpsNum;
-      this.s.atoms = [...this.s.atoms, ...atoms]; this.s.words = [...this.s.words, ...words]; this.s.relistened += res.relistened;
-      this.s.lines = A.buildLines(this.s.atoms, this.s.words, this.bounds());
+      this.base = { atoms: [...this.base.atoms, ...atoms], words: [...this.base.words, ...words] }; this.s.relistened += res.relistened;
       this.s.sources = this.project.sources; this.s.total = this.project.total;
       // the preview on disk is now too short. Say how long it is, so it is made again even if the app is closed before that is done.
       if (this.proxyFrames == null) { this.proxyFrames = f0; if (exists(P(dir, "previews", "proxy.mp4"))) writeJson(P(dir, "previews", "proxy.json"), { colour: this.proxyKey, frames: f0 }); }
       saveProject(this.project);
-      writeJson(P(dir, "transcript", "lines.json"), { ...saved, model: this.s.model, relistened: this.s.relistened, atoms: this.s.atoms, words: this.s.words });
+      writeJson(P(dir, "transcript", "lines.json"), { ...saved, model: this.s.model, relistened: this.s.relistened, atoms: this.base.atoms, words: this.base.words });
       const n0 = Math.round(t0 * 50), peaks = (this.s.peaks || []).slice(0, n0); while (peaks.length < n0) peaks.push(0); peaks.push(...pk);
       writeJson(P(dir, "previews", "peaks.json"), peaks);
-      A.markCuts(this.s.atoms, this.s.words, { bold: this.options().retakes === "bold" });        // so the window gets the new phrases with their cut marks
+      this.derive();                                             // so the window gets the new phrases with their cut marks
       this.send("extended", { sources: this.project.sources, total: this.project.total, atoms: this.s.atoms, words: this.s.words, lines: this.s.lines, peaks },
         { added: good.map((g) => g.src.name), from: t0, phrases: atoms.filter((a) => a.text).length });
       await this.ensureGrades().catch(() => false);
       this.rebuild(true);                                        // also starts the new preview (syncProxy sees it is too short)
-      this.step("listen", "done", `${this.s.words.length} words · ${this.s.atoms.length} phrases · ${words.length} of them new`);
+      this.step("listen", "done", `${this.base.words.length} words · ${this.base.atoms.length} phrases · ${words.length} of them new`);
     } catch (e) {
       if (committed) this.send("note", {}, { text: `The new footage is in, but something went wrong after that: ${e.message}`, bad: true });
       else {
@@ -369,6 +371,75 @@ export class Session extends EventEmitter {
         this.send("note", { steps: was, sources: this.project.sources }, { text: e.message, bad: true });
       }
     } finally { this.running = false; this.send("idle", { running: false }); }
+  }
+
+  // ---------------------------------------------------------------- b-roll: shots laid over the voice
+  /** What the project knows about a b-roll file (its length, its colour, its small preview), or null. Only real files in "09 B-roll". */
+  brollMeta(file) { const all = this.project.broll; return typeof file === "string" && all && Object.prototype.hasOwnProperty.call(all, file) && all[file] && typeof all[file].duration === "number" ? all[file] : null; }
+  brollColour(meta, o = this.options()) { return o.colour === "auto" || o.colour === "fix" ? lookFilter(meta.look) : ""; }
+  /**
+   * A clip was put into "09 B-roll": measure it and make its small preview. Returns { name, duration }.
+   * Flat (log) b-roll gets the same measured correction as the footage; a camera maker's look file is not used on b-roll.
+   */
+  async addBroll(name) {
+    const dir = this.project.dir, file = P(dir, "broll", name);
+    try {
+      assertPlainFile(file);
+      if (!VIDEO_EXT.has(path.extname(name).toLowerCase())) throw new Error(`${name} is not a video file.`);
+      const info = await probe(file);
+      if (!info.ok) throw new Error(`${name} cannot be used. ${info.reason || "It has no video in it."}`);
+      const look = await findLook(file, info.duration, { onChild: this.track }).catch(() => null);
+      const meta = { duration: +Math.min(120, info.duration).toFixed(3), look, preview: `broll-${hash(name).slice(0, 16)}.mp4` }, colour = this.brollColour(meta);
+      await makeBrollPreview({ file, out: P(dir, "previews", meta.preview), fps: this.project.fps, colour, onChild: this.track });
+      meta.colourKey = hash(colour); meta.v = Date.now();
+      this.project.broll = { ...(this.project.broll || {}), [name]: meta }; saveProject(this.project);
+      return { name, duration: meta.duration };
+    } catch (e) { fs.rmSync(file, { force: true }); throw e; }
+  }
+  /**
+   * The small previews of the b-roll clips are made again when one is missing ("04 Previews" may be emptied) or when the
+   * Colour choice changed, so the preview window keeps showing what the export will. One at a time, never blocking the edit.
+   */
+  syncBrollPreviews() {
+    if (this.brollBusy) { this.brollAgain = true; return; }
+    const dir = this.project.dir, o = this.options();
+    const todo = Object.keys(this.project.broll || {}).filter((name) => { const m = this.brollMeta(name); return m && typeof m.preview === "string" && exists(P(dir, "broll", name)) && (!exists(P(dir, "previews", m.preview)) || m.colourKey !== hash(this.brollColour(m, o))); });
+    if (!todo.length) return;
+    this.brollBusy = (async () => {
+      for (const name of todo) {
+        const m = this.brollMeta(name), colour = this.brollColour(m, o);
+        try { await makeBrollPreview({ file: P(dir, "broll", name), out: P(dir, "previews", m.preview), fps: this.project.fps, colour, onChild: this.track }); m.colourKey = hash(colour); m.v = Date.now(); } catch {}
+      }
+      saveProject(this.project);
+    })().catch(() => {}).finally(() => {
+      this.brollBusy = null;
+      if (this.s.edit) this.send("broll", { broll: this.brollPlan(this.s.edit) });
+      if (this.brollAgain) { this.brollAgain = false; this.syncBrollPreviews(); }
+    });
+  }
+  /**
+   * Where each b-roll shot shows in this edit. It is tied to a moment of the footage, so it stays with those words when
+   * parts are moved; when that moment is cut, the shot is hidden (and comes back with it).
+   */
+  brollPlan(edit, d = readDecisions(this.project)) {
+    const out = [], hide = (b) => out.push({ id: b.id, file: b.file, at: b.at, hidden: true });
+    for (const b of d.broll || []) {
+      const meta = this.brollMeta(b.file); if (!meta || !edit || !exists(P(this.project.dir, "broll", b.file))) continue;
+      // it starts on its moment, or, when that very moment was trimmed or cut away, on the first kept moment under the shot
+      let at = b.at + 0.0005, p = A.placeInEdit(edit.segments, edit.fps, at);
+      if (!p) {
+        let first = null; for (const sg of edit.segments) { const a = sg.f0 / edit.fps; if (a > b.at && a < b.at + b.dur - 0.2 && (first == null || a < first)) first = a; }
+        if (first != null) { at = first + 0.0005; p = A.placeInEdit(edit.segments, edit.fps, at); }
+      }
+      const skipped = Math.max(0, at - 0.0005 - b.at), from = Math.min(b.from + skipped, Math.max(0, meta.duration - 0.3));
+      const dur = p ? Math.min(b.dur - skipped, meta.duration - from, edit.duration - p.e) : 0;
+      if (!p || dur < 0.2) { hide(b); continue; }
+      out.push({ id: b.id, file: b.file, at: b.at, e0: +p.e.toFixed(4), e1: +(p.e + dur).toFixed(4), from, length: meta.duration, v: meta.v || 0 });
+    }
+    // one shot at a time: where two would overlap, the one that starts later takes over (so the preview and the export agree)
+    const shown = out.filter((x) => !x.hidden).sort((x, y) => x.e0 - y.e0);
+    for (let i = 0; i + 1 < shown.length; i++) if (shown[i].e1 > shown[i + 1].e0) { shown[i].e1 = shown[i + 1].e0; if (shown[i].e1 - shown[i].e0 < 0.2) { shown[i].hidden = true; delete shown[i].e0; delete shown[i].e1; } }
+    return out;
   }
 
   // ---------------------------------------------------------------- the edit (instant, redone on every change)
@@ -384,7 +455,8 @@ export class Session extends EventEmitter {
     const snd = p.music || p.cues.length ? [p.clean, p.music, p.musicLevel, p.cues.length, p.own.whoosh, p.own.pop] : p.clean ? [] : ["voice as recorded"];
     // the export choices count only when one of them is not the usual one, so older exports are not marked out of date
   const exp = o.exportSize !== "1080" || o.exportFps !== "auto" || o.exportQuality !== "standard" ? [o.exportSize, o.exportFps, o.exportQuality] : [];
-    return hash(JSON.stringify([this.s.edit.segments, this.s.captions, o.captionStyle, readDecisions(this.project).captionStyleCustom, ...(ck ? [ck] : []), ...snd, ...exp]));
+    const shots = (this.s.broll || []).filter((b) => !b.hidden).map((b) => [b.file, b.e0, b.e1, b.from]);          // counted only when there is b-roll
+    return hash(JSON.stringify([this.s.edit.segments, this.s.captions, o.captionStyle, readDecisions(this.project).captionStyleCustom, ...(ck ? [ck] : []), ...snd, ...exp, ...(shots.length ? [shots] : [])]));
   }
 
   // ---------------------------------------------------------------- sound
@@ -407,20 +479,29 @@ export class Session extends EventEmitter {
     return `voice clean-up ${p.clean ? "on" : "off"} · ${p.music ? `music: ${p.music.replace(/\.[^.]+$/, "")}` : "no music"} · ${fx}`;
   }
 
+  /** The phrases the edit works with: as heard, marked by the cut rules, then split where the user split them. */
+  derive(d = readDecisions(this.project)) {
+    A.markCuts(this.base.atoms, this.base.words, { bold: this.options().retakes === "bold" });   // cheap, and it means an old project gets today's rules
+    const now = A.applySplits(this.base.atoms, this.base.words, d.splits);
+    this.s.atoms = now.atoms; this.s.words = now.words; this.s.lines = A.buildLines(now.atoms, now.words, this.bounds());
+    return now;
+  }
   rebuild(announce = true) {
-    const { atoms, words } = this.s; if (!atoms.length) return;
+    if (!this.base.atoms.length) return;
     const d = readDecisions(this.project), o = this.options(), fps = this.project.fps, fpsNum = fps[0] / fps[1];
-    A.markCuts(atoms, words, { bold: o.retakes === "bold" });                    // cheap, and it means an old project gets today's rules
+    const { atoms, words } = this.derive(d);
     const bounds = this.bounds();
-    const edit = A.buildEdit(atoms, words, { fps: fpsNum, total: this.project.total, pacing: o.pacing, punchIn: o.punchIn, decisions: d.lines, bounds, order: d.order });
+    const edit = A.buildEdit(atoms, words, { fps: fpsNum, total: this.project.total, pacing: o.pacing, punchIn: o.punchIn, decisions: d.lines, bounds, order: d.order, splits: d.splits, trim: d.trim });
     const captions = o.captions === false ? [] : A.buildCaptions(atoms, words, edit, { decisions: d.lines, wordFixes: d.wordFixes, script: o.script });
     const stats = A.summarise(atoms, edit, d.lines);
     const byKind = {};
     for (const c of edit.cuts) byKind[c.kind] = (byKind[c.kind] || 0) + (c.t1 - c.t0);
     stats.time = byKind;
-    this.s.edit = edit; this.s.captions = captions; this.s.stats = stats; this.s.sound = this.soundPlan(edit, o);
+    this.s.edit = edit; this.s.captions = captions; this.s.stats = stats; this.s.sound = this.soundPlan(edit, o); this.s.broll = this.brollPlan(edit, d);
     const dir = this.project.dir;
-    writeJson(P(dir, "edit", "edit.json"), { note: "Written by Edith edit. Change 03 Edit/decisions.json instead.", fps, options: o, ...edit, captions, stats });
+    // phrases: the numbers decisions.json uses (after any split), so a person or an assistant reading the folder names the right one
+    const phrases = atoms.filter((a) => a.text).map((a) => ({ id: a.id, start: a.t0, end: a.t1, text: a.text, state: A.isKept(a, d.lines) ? "kept" : "cut", ...(a.auto ? { why: `${a.auto.kind}: ${a.auto.why}` } : {}) }));
+    writeJson(P(dir, "edit", "edit.json"), { note: "Written by Edith edit. Change 03 Edit/decisions.json instead.", fps, options: o, ...edit, captions, stats, phrases });
     // the words that are in the edit, one line each; when parts were moved, in the order they are heard
     const keptText = edit.reordered ? edit.segments.map((sg) => sg.atoms.map((id) => atoms[id].text).filter(Boolean).join(" ")).filter(Boolean).join("\n")
       : this.s.lines.map((l) => l.atoms.filter((id) => A.isKept(atoms[id], d.lines)).map((id) => atoms[id].text).join(" ")).filter(Boolean).join("\n");
@@ -428,9 +509,9 @@ export class Session extends EventEmitter {
     writeText(P(dir, "edit", "captions.srt"), A.toSrt(captions, fpsNum));
     this.project.editDuration = edit.duration; saveProject(this.project);
     if (this.s.export.status === "done" && this.s.export.editHash !== this.editHash()) this.s.export.status = "stale";
-    this.syncProxy();
+    this.syncProxy(); this.syncBrollPreviews();
     if (announce) {
-      this.send("edit", { edit, captions, stats, sound: this.s.sound, decisions: d, export: this.s.export, atoms });
+      this.send("edit", { edit, captions, stats, sound: this.s.sound, decisions: d, export: this.s.export, atoms, lines: this.s.lines, broll: this.s.broll });
       this.describeSteps(true);
     }
   }
@@ -454,8 +535,10 @@ export class Session extends EventEmitter {
 
   /** A change from the window (or from an AI assistant that edited decisions.json). */
   decide(patch) {
-    const d = readDecisions(this.project);
-    snapshotDecisions(this.project);
+    const d = readDecisions(this.project), before = JSON.stringify(d);
+    const fpsNum = this.project.fps ? this.project.fps[0] / this.project.fps[1] : 25;
+    // the edit these choices would give (used to keep a trim honest and to see whether a split does anything)
+    const tryEdit = (atoms = this.s.atoms, words = this.s.words) => { const o = { ...DEFAULTS, ...this.project.options, ...d.options }; return A.buildEdit(atoms, words, { fps: fpsNum, total: this.project.total, pacing: o.pacing, punchIn: o.punchIn, decisions: d.lines, bounds: this.bounds(), order: d.order, splits: d.splits, trim: d.trim }); };
     for (const [k, v] of Object.entries(patch.lines || {})) { if (v === "cut" || v === "keep") d.lines[k] = v; else delete d.lines[k]; }
     if (patch.options) Object.assign(d.options, patch.options);
     if (patch.wordFixes) for (const [k, v] of Object.entries(patch.wordFixes)) { if (v) d.wordFixes[A.norm(k)] = String(v).slice(0, 60); else delete d.wordFixes[A.norm(k)]; }
@@ -467,11 +550,47 @@ export class Session extends EventEmitter {
       if (A.playOrder(next, n)) d.order = next; else delete d.order;
     }
     if (patch.order === null) delete d.order;
+    // trim: { atom, in?, out? }: seconds off the start (in) or the end (out) of the part that phrase begins or ends
+    const sec = (v) => typeof v === "number" && Number.isFinite(v);
+    if (patch.trim && isId(patch.trim.atom) && (sec(patch.trim.in) || sec(patch.trim.out))) {
+      d.trim = d.trim || {}; const id = patch.trim.atom, cur = d.trim[id] || [0, 0];
+      d.trim[id] = [sec(patch.trim.in) ? patch.trim.in : cur[0], sec(patch.trim.out) ? patch.trim.out : cur[1]];
+      // remember what the trim really came to, not how far the edge was dragged: the next drag then starts from where the edge is
+      if (this.s.atoms.length) { const did = (tryEdit().trimApplied || {})[id]; if (did) d.trim[id] = [d.trim[id][0] ? did[0] : 0, d.trim[id][1] ? did[1] : 0]; }
+    }
+    if (patch.trim === null) delete d.trim;
+    // b-roll: { add: { file, at, dur?, from? } } | { set: { id, at?, dur?, from? } } | { remove: id }
+    if (patch.broll && typeof patch.broll === "object") {
+      let list = (d.broll || []).map((x) => ({ ...x })); const b = patch.broll;
+      if (b.add && this.brollMeta(b.add.file) && sec(b.add.at) && list.length < 60) {
+        let id; do { id = "b" + crypto.randomBytes(3).toString("hex"); } while (list.some((x) => x.id === id));
+        list.push({ id, file: b.add.file, at: b.add.at, dur: sec(b.add.dur) ? b.add.dur : 3, from: sec(b.add.from) ? b.add.from : 0 });
+      }
+      if (b.set && typeof b.set.id === "string") { const x = list.find((y) => y.id === b.set.id); if (x) for (const k of ["at", "dur", "from"]) if (sec(b.set[k])) x[k] = b.set[k]; }
+      const gone = new Set((Array.isArray(b.remove) ? b.remove : [b.remove]).filter((x) => typeof x === "string"));
+      if (gone.size) list = list.filter((x) => !gone.has(x.id));
+      d.broll = list;
+    }
+    // split: { t } = a moment of the footage. It comes last: the phrases get new numbers, and every choice made so far is carried over to them.
+    if (patch.split && sec(patch.split.t)) {
+      if (!this.s.edit) return { ok: false, error: "There is no edit to split yet." };
+      const cur = A.cleanSplits(d.splits), was = tryEdit(), t = A.snapSplit(this.s.atoms, was, patch.split.t);
+      if (t == null) return { ok: false, error: "There is nothing to split there: the red line is in the quiet before or after the words of that part. Drag the part's edge to trim it instead." };
+      if (cur.some((x) => Math.abs(x - t) < 0.08)) return { ok: false, error: "That part is already split there." };
+      const next = A.cleanSplits([...cur, t]), now = A.applySplits(this.base.atoms, this.base.words, next);
+      const re = A.renumberChoices(this.s.atoms, now.atoms, { lines: d.lines, order: d.order, trim: d.trim });
+      d.lines = re.lines; d.trim = re.trim; d.splits = next;
+      if (re.order) d.order = re.order; else delete d.order;
+      if (tryEdit(now.atoms, now.words).segments.length <= was.segments.length) return { ok: false, error: "A split there would change nothing." };
+    }
     const clean = cleanDecisions(d);
+    if (JSON.stringify(clean) === before) return { ok: true, same: true };          // nothing changed: nothing to save, nothing new to undo
+    snapshotDecisions(this.project);
     this.lastWrite = hash(JSON.stringify(clean, null, 1));
     writeDecisions(this.project, clean);
     this.rebuild(true);
     if (patch.options && ("colour" in patch.options || "look" in patch.options)) this.regrade();
+    return { ok: true };
   }
   /** Step back one change: the choices as they were just before the last decide(). False when there is nothing to go back to. */
   undo() {
@@ -521,7 +640,7 @@ export class Session extends EventEmitter {
       this.send("export", { export: { status: "working", p: 0 } });
       // ONE picture of the edit is taken here and used for everything below, so a change made while the video renders
       // can never give captions from one edit laid over the cut of another.
-      const snap = { edit: this.s.edit, captions: this.s.captions, lines: { ...d.lines } };
+      const snap = { edit: this.s.edit, captions: this.s.captions, lines: { ...d.lines }, trim: { ...(d.trim || {}) }, broll: (this.s.broll || []).filter((b) => !b.hidden) };
       if (await this.ensureGrades().catch(() => false)) this.rebuild(true);
       const segments = this.renderSegments(), editHash = this.editHash();
       if (segments.length > 1500) throw new Error("This edit has more cuts than one export can handle. Choose Natural pacing or export it in two parts.");
@@ -550,6 +669,7 @@ export class Session extends EventEmitter {
       let last = 0;
       await renderCut({ segments, fps, out: part, captions: cap, loud, sound, encoder: enc.x264 ? "libx264" : "h264_videotoolbox", onChild: this.track,
         width: shape.width, height: shape.height, outFps: shape.fps, crf: shape.crf, megabits: shape.megabits,
+        broll: snap.broll.map((b) => ({ path: P(dir, "broll", b.file), t0: b.e0, dur: b.e1 - b.e0, from: b.from, colour: this.brollColour(this.brollMeta(b.file), o) })),
         onProgress: (p) => { if (p - last > 0.02) { last = p; this.send("export", { export: { status: "working", p } }); } } });
       this.step("export", "done");
       this.step("checks", "active", "Reading the finished video back");
@@ -633,7 +753,9 @@ export class Session extends EventEmitter {
     const play = A.keptInPlayOrder(this.s.atoms, d.lines, edit), kept = play.map((x) => [x.e0, x.e1]);     // in the order they are heard
     let gap = 0; for (let i = 1; i < kept.length; i++) gap = Math.max(gap, kept[i][0] - kept[i - 1][1]);
     const limit = (A.PACING[this.options().pacing] ?? A.PACING.tight).keepPause + 0.1;
-    list.push({ id: "pauses", label: "No dead air left", ok: gap <= limit, detail: `longest pause ${gap.toFixed(2)} s` });
+    // a part the user opened up by hand holds more pause on purpose: that much is allowed, and said
+    const tr = Object.values(snap.trim || {}), opened = Math.max(0, ...tr.map((v) => -v[0])) + Math.max(0, ...tr.map((v) => -v[1]));
+    list.push({ id: "pauses", label: "No dead air left", ok: gap <= limit + opened, detail: `longest pause ${gap.toFixed(2)} s${opened > 0 && gap > limit ? " (you opened a part up by hand)" : ""}` });
     // the same line still in the cut twice is the fault people notice first: count them, never call that "passed"
     const twice = A.repeatsLeft(this.s.atoms, this.s.words, d.lines);
     list.push({ id: "repeats", label: "No line left in twice", ok: twice.length === 0, detail: twice.length ? `${twice.length} line${twice.length > 1 ? "s are" : " is"} still said twice (first at ${A.fmt(twice[0].t0)}). Look for "check" in the transcript.` : "every kept line is said once" });
@@ -644,12 +766,24 @@ export class Session extends EventEmitter {
       const names = [this.project.options.names, this.project.options.goal].filter(Boolean).join(", ");
       const r = await transcribe({ wav, outBase: P(this.project.dir, "audio", "readback"), names, fine: false, onChild: this.track });
       const heard = A.tokensToWords(r.tokens).map((w) => A.key(w.w)).filter(Boolean);
-      const plan = (edit.reordered ? play.map((x) => x.a) : this.s.atoms.filter((a) => A.isKept(a, d.lines))).flatMap((a) => a.words.map((wi) => A.key(this.s.words[wi].w))).filter(Boolean);
+      // edges made by hand can run through a word: the plan holds the words whose middle is in the edit
+      const cutByHand = edit.trimmed || edit.split, said = (wi) => !cutByHand || A.wordInEdit(edit, this.s.words[wi]);
+      const plan = (edit.reordered ? play.map((x) => x.a) : this.s.atoms.filter((a) => A.isKept(a, d.lines))).flatMap((a) => a.words.filter(said).map((wi) => A.key(this.s.words[wi].w))).filter(Boolean);
       const same = lcsLen(plan, heard), share = plan.length ? same / plan.length : 0;
       list.push({ id: "readback", label: "Every word is whole", ok: share >= 0.92, detail: `${Math.round(share * 100)}% of ${plan.length} words heard back in the finished cut` });
       for (const f of [wav, P(this.project.dir, "audio", "readback.json")]) fs.rmSync(f, { force: true });
     } catch (e) { list.push({ id: "readback", label: "Every word is whole", ok: false, detail: "could not read the cut back: " + e.message }); }
     if (snap.captions.length) list.push({ id: "captions", label: "Captions burned in", ok: !!cap, detail: cap ? `${snap.captions.length} captions, ${cap.pictures} drawings` : (notes[0] || "not burned in") });
+    // b-roll: the middle of every shot is looked up in the finished video and compared with the same moment of the b-roll file
+    if (snap.broll && snap.broll.length) {
+      const o = this.options(); let seen = 0, worst = 1;
+      for (const b of snap.broll) {
+        const mid = (b.e1 - b.e0) / 2, colour = this.brollColour(this.brollMeta(b.file) || {}, o);
+        const m = await frameMatch({ a: out, ta: b.e0 + mid, b: P(this.project.dir, "broll", b.file), tb: b.from + mid, width: info.width, height: info.height, pre: "" }).catch(() => null);
+        if (m != null) { worst = Math.min(worst, m); if (m >= (colour ? 0.35 : 0.6)) seen++; }
+      }
+      list.push({ id: "broll", label: "B-roll shows where you put it", ok: seen === snap.broll.length, detail: seen === snap.broll.length ? `${seen} shot${seen > 1 ? "s" : ""} found in the finished video` : `${snap.broll.length - seen} of ${snap.broll.length} shot${snap.broll.length > 1 ? "s" : ""} could not be found in the finished video` });
+    }
     if (snd) list.push(...(await this.soundChecks(snd).catch((e) => [{ id: "sound", label: "Sound checked", ok: false, detail: "could not be measured: " + e.message }])));
     const colour = await this.colourCheck(out, info).catch((e) => ({ id: "colour", label: "Colour corrected", ok: false, detail: "could not read the picture back: " + e.message }));
     if (colour) list.push(colour);

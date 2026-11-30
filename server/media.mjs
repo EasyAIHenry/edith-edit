@@ -100,6 +100,29 @@ export async function makeProxy({ sources, fps, out, onProgress, onChild }) {
   return out;
 }
 
+/** A small copy of a b-roll clip for the preview window: picture only, fitted to 9:16 and coloured the way the export will. */
+export async function makeBrollPreview({ file, out, fps, colour = "", onChild }) {
+  const F = `${fps[0]}/${fps[1]}`;
+  const build = (enc) => ["-nostdin", "-v", "error", "-y", "-t", "120", ...LOCAL, "-i", file, "-an", "-map", "0:v:0", "-vf", `fps=${F},${fitted({ colour }, 540, 960)},format=yuv420p`,
+    ...(enc === "hw" ? ["-c:v", "h264_videotoolbox", "-b:v", "3M"] : ["-c:v", "libx264", "-preset", "veryfast", "-crf", "23"]), "-g", "12", "-movflags", "+faststart", out];
+  fs.mkdirSync(path.dirname(out), { recursive: true });
+  try { await run(FFMPEG, build("hw"), { collect: false, onSpawn: onChild }); }
+  catch { await run(FFMPEG, build("sw"), { collect: false, onSpawn: onChild }); }
+  return out;
+}
+
+/**
+ * How alike two moments are: frame at `ta` of file `a` against frame at `tb` of file `b` (b is first fitted to a's shape).
+ * Only the top 60% is compared, so captions at the bottom do not count. Returns 0 to 1 (1 = the same picture), or null.
+ */
+export async function frameMatch({ a, ta, b, tb, width, height, pre = "" }) {
+  const small = "scale=180:320:flags=bilinear,crop=180:192:0:0,format=gray";
+  const graph = `[0:v:0]${small}[x];[1:v:0]${pre ? pre + "," : ""}${fit(width, height)},${small}[y];[x][y]ssim`;
+  const { stderr } = await run(FFMPEG, ["-nostdin", "-hide_banner", "-nostats", "-ss", Math.max(0, ta).toFixed(3), ...LOCAL, "-i", a, "-ss", Math.max(0, tb).toFixed(3), ...LOCAL, "-i", b, "-filter_complex", graph, "-frames:v", "1", "-f", "null", "-"], { collectErr: true, allowFail: true });
+  const m = String(stderr).match(/All:([\d.]+)/);
+  return m ? Number(m[1]) : null;
+}
+
 /** One strip of little frames for the picture track. Returns { file, tiles, every } */
 export async function makeFilmstrip({ proxy, duration, out }) {
   const tiles = Math.max(8, Math.min(160, Math.round(duration / 2)));
@@ -220,8 +243,10 @@ function ffmpegMany(args, opts) {
  * The real render: kept segments joined, fitted to 9:16, jump cuts punched in, captions laid over, voice levelled.
  * segments: [{ path, hasAudio, local0, local1, zoom }] with local frames in OUTPUT fps.
  * captions: { pattern, y, frames } or null.
+ * broll: [{ path, t0, dur, from, colour }]: shots laid over the joined picture from t0 (seconds of the edit) for dur seconds,
+ * starting `from` seconds into their own file. Picture only; the voice carries on underneath. Captions go on top of them.
  */
-export async function renderCut({ segments, fps, out, width = 1080, height = 1920, captions, loud, target = -14, onProgress, onChild, encoder = "libx264", sound = {}, outFps = null, crf = 18, megabits = 12 }) {
+export async function renderCut({ segments, fps, out, width = 1080, height = 1920, captions, loud, target = -14, onProgress, onChild, encoder = "libx264", sound = {}, outFps = null, crf = 18, megabits = 12, broll = [] }) {
   const fpsNum = fps[0] / fps[1], F = `${fps[0]}/${fps[1]}`;
   const total = segments.reduce((n, s) => n + (s.local1 - s.local0), 0) / fpsNum;
   const args = ["-nostdin", "-v", "error", "-progress", "pipe:1", "-y", ...segmentInputs(segments, fpsNum)];
@@ -229,6 +254,8 @@ export async function renderCut({ segments, fps, out, width = 1080, height = 192
   if (captions) args.push("-framerate", F, "-i", captions.pattern);
   const extra = soundInputs(sound, segments.length + (captions ? 1 : 0));
   args.push(...extra.args);
+  const brollFirst = segments.length + (captions ? 1 : 0) + extra.pre.length;
+  for (const b of broll) args.push("-ss", Math.max(0, b.from).toFixed(3), "-t", (b.dur + 0.5).toFixed(3), ...LOCAL, "-i", b.path);
   const video = segments.map((s, i) => {
     const n = s.local1 - s.local0, z = s.zoom || 1;
     const punch = z > 1.001 ? `,crop=iw/${z}:ih/${z}:(iw-iw/${z})/2:(ih-ih/${z})*0.38` : "";
@@ -237,11 +264,19 @@ export async function renderCut({ segments, fps, out, width = 1080, height = 192
   const cat = segments.map((_, i) => `[v${i}][a${i}]`).join("") + `concat=n=${segments.length}:v=1:a=1[vc][ac]`;
   // the sound: voice through its chain and set to the target, music stepped down under it, effects on top, one limiter at the end
   const tail = [...extra.pre, S.mixGraph({ ...mixOpts(sound, loud, target, total), labels: { voice: "ac", mix: "ao" } })];
-  if (captions) tail.push(`[${capIndex}:v]format=rgba[cap]`, `[vc][cap]overlay=0:${captions.y}:format=auto:eof_action=pass[vo]`);
+  // b-roll: each shot is moved to its moment and laid over the picture only while it is meant to show
+  let pic = "vc";
+  broll.forEach((b, k) => {
+    const n = Math.max(1, Math.round(b.dur * fpsNum)), a = b.t0.toFixed(4), z = (b.t0 + b.dur).toFixed(4);
+    tail.push(`[${brollFirst + k}:v:0]fps=${F},tpad=stop_mode=clone:stop=${n},trim=end_frame=${n},setpts=PTS-STARTPTS+${a}/TB,${fitted(b, width, height)},format=yuv420p[bk${k}]`,
+      `[${pic}][bk${k}]overlay=0:0:enable='between(t,${a},${z})':eof_action=pass[vb${k}]`);
+    pic = `vb${k}`;
+  });
+  if (captions) tail.push(`[${capIndex}:v]format=rgba[cap]`, `[${pic}][cap]overlay=0:${captions.y}:format=auto:eof_action=pass[vo]`);
   // the cut is always made at the edit's own frame rate, so every cut lands on the frame it was planned on; a different
   // frame rate for the finished file is a last step on the joined picture
   const OUT = Array.isArray(outFps) && outFps[0] > 0 && outFps[1] > 0 ? `${outFps[0]}/${outFps[1]}` : F;
-  tail.push(`[${captions ? "vo" : "vc"}]${OUT !== F ? `fps=${OUT},` : ""}format=yuv420p[vout]`);
+  tail.push(`[${captions ? "vo" : pic}]${OUT !== F ? `fps=${OUT},` : ""}format=yuv420p[vout]`);
   const graph = [...video, ...audioChain(segments, fpsNum), cat, ...tail].join(";");
   const graphFile = out + ".graph.txt";
   fs.mkdirSync(path.dirname(out), { recursive: true });

@@ -1,9 +1,9 @@
 // The timeline, drawn on one canvas so the gaps can close smoothly and it stays quick on long takes.
 // "k" is how far the cuts are closed: 0 = the raw footage with the cuts marked, 1 = the finished edit.
 (function (root) {
-  const C = { row: "#101215", line: "#24272c", dim: "#7b808a", txt: "#d7d9dd", lime: "#39c8ff", dead: "#a78bfa", retake: "#f472b6", audio: "#34d399", bad: "#f87171", play: "#ef4444", scan: "#22d3ee", music: "#2dd4bf", whoosh: "#fbbf24", pop: "#fb7185" };
+  const C = { row: "#101215", line: "#24272c", dim: "#7b808a", txt: "#d7d9dd", lime: "#39c8ff", dead: "#a78bfa", retake: "#f472b6", audio: "#34d399", bad: "#f87171", play: "#ef4444", scan: "#22d3ee", music: "#2dd4bf", whoosh: "#fbbf24", pop: "#fb7185", broll: "#c084fc" };
   const HEAD = 96, RULER = 24, PAD = 14;
-  const TRACKS = [{ id: "v", label: "V1  Video", h: 62 }, { id: "c", label: "C1  Captions", h: 30 }, { id: "a", label: "A1  Voice", h: 58 }, { id: "s", label: "S1  Sound", h: 24 }];
+  const TRACKS = [{ id: "b", label: "B1  B-roll", h: 24 }, { id: "v", label: "V1  Video", h: 62 }, { id: "c", label: "C1  Captions", h: 30 }, { id: "a", label: "A1  Voice", h: 58 }, { id: "s", label: "S1  Sound", h: 24 }];
   const GAP = 8, UI = '"Inter", -apple-system, "Helvetica Neue", Arial, sans-serif', MONO = '"SF Mono", Menlo, monospace';
   const kindColor = (k) => (k === "your cut" ? C.bad : ["repeat", "false start", "retake"].includes(k) ? C.retake : C.dead);
   const clock = (t) => { const m = Math.floor(t / 60), s = Math.floor(t - m * 60); return `${m}:${String(s).padStart(2, "0")}`; };
@@ -11,11 +11,12 @@
   class Timeline {
     constructor(canvas) {
       this.cv = canvas; this.ctx = canvas.getContext("2d");
-      this.d = { total: 0, fps: 25, peaks: null, strip: null, edit: null, captions: [] };
+      this.d = { total: 0, fps: 25, peaks: null, strip: null, edit: null, captions: [], broll: [] };
       this.v = { k: 0, rawIn: 0, wave: 0, marked: new Set(), caps: 0, play: null, scan: null, now: -1, music: 1, fx: Infinity };   // music: how much of the bed is laid (0 to 1); fx: how many effects are shown   // marked: Set of shown cut indexes, or null for all
       this.pps = 10; this.scroll = 0; this.fitted = true; this.dirty = true;
       this.c0 = []; this.c1 = []; this.pre = [];
-      this.onSeek = null; this.onCut = null; this.onMove = null;
+      this.onSeek = null; this.onCut = null; this.onMove = null; this.onTrim = null; this.onShot = null; this.onSelect = null;
+      this.sel = null; this.keepSel = false;               // sel: { kind: "part", i } or { kind: "broll", id }: what Split, Delete and the handles act on
       this.re = false; this.film = []; this.grab = null;   // re: the parts were moved, so the edit no longer runs in filmed order
       this.bind(); this.resize();
       const loop = () => { if (this.dirty) { this.dirty = false; this.draw(); } requestAnimationFrame(loop); };
@@ -42,7 +43,10 @@
         this.re = !!(this.d.edit && this.d.edit.reordered);
         this.film = segs.map((_, i) => i).sort((a, b) => segs[a].f0 - segs[b].f0);      // the parts in the order they were filmed
         this.grab = null;
+        if (this.sel && this.sel.kind === "part" && !(this.keepSel && segs[this.sel.i])) this.sel = null;   // the parts have changed: a selection only stays when the same part was just trimmed
+        this.keepSel = false;
       }
+      if ("broll" in patch && this.sel && this.sel.kind === "broll" && !(this.d.broll || []).some((b) => b.id === this.sel.id && !b.hidden)) this.sel = null;
       if (this.fitted) this.fit(); this.touch();
     }
 
@@ -111,31 +115,67 @@
         const { x, y } = local(e); if (x < HEAD) return;
         const cut = this.cutAt(x, y);
         if (cut && this.onCut) { this.onCut(cut); return; }
-        const part = this.onMove ? this.partAt(x, y) : -1;       // pressing a kept part: a click jumps there, a drag moves the part
-        if (part >= 0) this.grab = { i: part, x0: x, x, on: false, drop: part };
+        const hit = this.hit(x, y);
+        // an edge of a part: drag to trim it. A b-roll shot: drag its middle to move it, an edge to make it longer or shorter.
+        if (hit && hit.kind === "trim") { this.select({ kind: "part", i: hit.i }); this.grab = { kind: "trim", i: hit.i, side: hit.side, x0: x, x, on: false }; return; }
+        if (hit && hit.kind === "broll") { this.select({ kind: "broll", id: hit.id }); this.grab = { kind: "broll", id: hit.id, edge: hit.edge, x0: x, x, on: false }; return; }
+        // a kept part: a click selects it and jumps there, a drag moves it
+        if (hit && hit.kind === "part") { this.select({ kind: "part", i: hit.i }); this.grab = { kind: "part", i: hit.i, x0: x, x, on: false, drop: hit.i }; }
+        else if (this.sel && this.inRow(y, "b", "v")) this.select(null);
         drag = true; if (this.onSeek) this.onSeek(this.rawAt(this.scroll + (x - HEAD) / this.pps));
       });
       window.addEventListener("mousemove", (e) => {
         const { x, y } = local(e), g = this.grab;
-        if (g && !g.on && Math.abs(x - g.x0) > 6) { g.on = true; drag = false; }
+        if (g && !g.on && Math.abs(x - g.x0) > (g.kind === "part" ? 6 : 3)) { g.on = true; drag = false; }
         if (g && g.on) {
-          g.x = x; g.drop = this.dropAt(x); cv.style.cursor = "grabbing"; cv.title = "";
+          g.x = x; if (g.kind === "part") g.drop = this.dropAt(x);
+          cv.style.cursor = g.kind === "trim" || (g.kind === "broll" && g.edge !== "m") ? "ew-resize" : "grabbing"; cv.title = "";
           if (!this.fitted) { const edge = 36; if (x > this.W - edge) this.scroll += 14 / this.pps; else if (x < HEAD + edge) this.scroll -= 14 / this.pps; this.clamp(); }
           this.touch(); return;
         }
         if (drag && this.onSeek) this.onSeek(Math.max(0, Math.min(this.d.total, this.rawAt(this.scroll + (Math.max(HEAD, x) - HEAD) / this.pps))));
         else if (e.target === cv) {
-          const cut = this.cutAt(x, y), part = !cut && this.onMove ? this.partAt(x, y) : -1;
-          cv.style.cursor = cut ? "pointer" : part >= 0 ? "grab" : x > HEAD ? "text" : "default";
-          cv.title = cut ? `${cut.kind} · ${(cut.t1 - cut.t0).toFixed(1)} s${cut.atoms.length ? " · click to bring it back" : ""}` : part >= 0 ? "Drag to move this part. Click to jump to it." : "";
+          const cut = this.cutAt(x, y), hit = cut ? null : this.hit(x, y), k = hit && hit.kind;
+          cv.style.cursor = cut ? "pointer" : k === "trim" || (k === "broll" && hit.edge !== "m") ? "ew-resize" : k ? "grab" : x > HEAD ? "text" : "default";
+          cv.title = cut ? `${cut.kind} · ${(cut.t1 - cut.t0).toFixed(1)} s${cut.atoms.length ? " · click to bring it back" : ""}`
+            : k === "trim" ? "Drag this edge to trim the part, or to open it up again."
+            : k === "broll" ? (hit.edge === "m" ? "Drag to move this shot. Drag an edge to make it longer or shorter." : "Drag to make this shot longer or shorter.")
+            : k === "part" ? "Click to select. Drag to move this part. Drag an edge to trim it." : "";
         }
       });
       window.addEventListener("mouseup", () => {
         drag = false; const g = this.grab; this.grab = null;
-        if (g && g.on) { cv.style.cursor = "grab"; this.touch(); if (g.drop !== g.i && g.drop !== g.i + 1 && this.onMove) this.onMove(g.i, g.drop); }
+        if (!g || !g.on) return;
+        cv.style.cursor = "default"; this.touch();
+        const by = (g.x - g.x0) / this.pps;                       // how far it was dragged, in seconds
+        if (g.kind === "part") { if (g.drop !== g.i && g.drop !== g.i + 1 && this.onMove) this.onMove(g.i, g.drop); }
+        else if (Math.abs(by) < 0.02) return;
+        else if (g.kind === "trim" && this.onTrim) this.onTrim(g.i, g.side, by);
+        else if (g.kind === "broll" && this.onShot) this.onShot(g.id, g.edge, by);
       });
-      window.addEventListener("keydown", (e) => { if (e.key === "Escape" && this.grab) { this.grab = null; this.touch(); } });
+      window.addEventListener("keydown", (e) => { if (e.key === "Escape") { if (this.grab) this.grab = null; else if (this.sel) this.select(null); this.touch(); } });
       new ResizeObserver(() => this.resize()).observe(cv);
+    }
+    select(sel) { this.sel = sel; this.touch(); if (this.onSelect) this.onSelect(sel); }
+    inRow(y, ...ids) { return ids.some((id) => { const r = this.trackY(id); return y >= r.y && y <= r.y + r.h; }); }
+    /** What is under the pointer in the closed view: an edge of a part ("trim"), a part, or a b-roll shot (with which bit of it). */
+    hit(x, y) {
+      if (!this.d.edit || this.kk() < 0.999 || x < HEAD) return null;
+      const ex = (e) => HEAD + (e - this.scroll) * this.pps;
+      if (this.inRow(y, "b")) {
+        const shots = this.d.broll || [];
+        for (let k = shots.length - 1; k >= 0; k--) {
+          const b = shots[k]; if (b.hidden) continue;
+          const x0 = ex(b.e0), x1 = ex(b.e1); if (x < x0 - 3 || x > x1 + 3) continue;
+          const wide = x1 - x0 > 18;
+          return { kind: "broll", id: b.id, edge: this.onShot && wide && x - x0 < 6 ? "l" : this.onShot && wide && x1 - x < 6 ? "r" : "m" };
+        }
+        return null;
+      }
+      const i = this.onMove ? this.partAt(x, y) : -1; if (i < 0) return null;
+      const s = this.d.edit.segments[i], x0 = ex(this.segE[i]), x1 = x0 + ((s.f1 - s.f0) / this.d.fps) * this.pps;
+      if (this.onTrim && x1 - x0 > 18) { if (x - x0 < 5) return { kind: "trim", i, side: "in" }; if (x1 - x < 5) return { kind: "trim", i, side: "out" }; }
+      return { kind: "part", i };
     }
     /** The kept part under the pointer, as its place in the edit (0 = first), or -1. Only in the closed view, on the video track. */
     partAt(x, y) {
@@ -199,8 +239,35 @@
       const closed = this.re && v.k >= 0.5;                      // moved parts: each one is laid where it plays, as long as it is
       segs.forEach(([a, b]) => { const x0 = this.x(a); let x1 = closed ? x0 + (b - a) * this.pps : this.x(b); if (!d.edit) x1 = x0 + (x1 - x0) * v.rawIn; clip(a, x0, x1); });
       // a part being dragged: it dims where it was, and a bright line shows where it will land
-      const g = this.grab;
-      if (g && g.on && d.edit && segs[g.i]) {
+      const g = this.grab, sel = this.sel, exx = (e) => HEAD + (e - this.scroll) * this.pps;
+      // the selected part: a white frame, with a grip on each edge (drag a grip to trim)
+      if (d.edit && v.k >= 0.999 && sel && sel.kind === "part" && d.edit.segments[sel.i] && !(g && g.on && g.kind === "part")) {
+        const s = d.edit.segments[sel.i]; let x0 = exx(this.segE[sel.i]), x1 = x0 + ((s.f1 - s.f0) / d.fps) * this.pps, note = "";
+        if (g && g.on && g.kind === "trim" && g.i === sel.i) {
+          const dx = g.x - g.x0, by = dx / this.pps;
+          if (g.side === "in") x0 = Math.min(x1 - 4, x0 + dx); else x1 = Math.max(x0 + 4, x1 + dx);
+          note = `${(g.side === "in" ? -by : by) >= 0 ? "+" : "−"}${Math.abs(by).toFixed(1)} s`;
+        }
+        if (x1 > HEAD && x0 < right) {
+          ctx.strokeStyle = "#fff"; ctx.lineWidth = 2; rr(ctx, x0 + 1, V.y + 3, Math.max(2, x1 - x0 - 2), V.h - 6, 5); ctx.stroke();
+          ctx.fillStyle = "#fff"; rr(ctx, x0 + 2, V.y + V.h / 2 - 10, 3, 20, 1.5); ctx.fill(); rr(ctx, x1 - 5, V.y + V.h / 2 - 10, 3, 20, 1.5); ctx.fill();
+          if (note) { const nx = Math.max(HEAD + 2, Math.min(right - 46, (g.side === "in" ? x0 : x1) - 22)); ctx.fillStyle = "#0b0c0e"; rr(ctx, nx, V.y + 6, 44, 16, 4); ctx.fill(); ctx.fillStyle = "#fff"; ctx.font = `700 10px ${MONO}`; ctx.textBaseline = "middle"; ctx.textAlign = "center"; ctx.fillText(note, nx + 22, V.y + 14.5); ctx.textAlign = "left"; }
+        }
+      }
+      // B1: the b-roll shots, each over the stretch of the edit it covers
+      const Bb = this.trackY("b");
+      if (d.edit) for (const b of d.broll || []) {
+        if (b.hidden) continue;
+        let x0 = v.k >= 0.999 ? exx(b.e0) : this.x(b.at), x1 = x0 + (b.e1 - b.e0) * this.pps;
+        if (g && g.on && g.kind === "broll" && g.id === b.id) { const dx = g.x - g.x0; if (g.edge !== "r") x0 += dx; if (g.edge !== "l") x1 += dx; if (x1 - x0 < 6) { if (g.edge === "l") x0 = x1 - 6; else x1 = x0 + 6; } }
+        if (x1 < HEAD || x0 > right) continue;
+        const on = sel && sel.kind === "broll" && sel.id === b.id, w = Math.max(3, x1 - x0);
+        ctx.fillStyle = hexA(C.broll, on ? 0.6 : 0.36); rr(ctx, x0, Bb.y + 2, w, Bb.h - 4, 4); ctx.fill();
+        ctx.strokeStyle = on ? "#fff" : C.broll; ctx.lineWidth = on ? 1.5 : 1; rr(ctx, x0 + 0.5, Bb.y + 2.5, w - 1, Bb.h - 5, 4); ctx.stroke();
+        if (w > 44) { ctx.save(); ctx.beginPath(); ctx.rect(x0 + 2, Bb.y, w - 6, Bb.h); ctx.clip(); ctx.fillStyle = "#fff"; ctx.font = `700 9.5px ${UI}`; ctx.textBaseline = "middle"; ctx.textAlign = "left"; ctx.fillText(String(b.file).replace(/\.[^.]+$/, ""), x0 + 8, Bb.y + Bb.h / 2 + 0.5); ctx.restore(); }
+        if (on && w > 18) { ctx.fillStyle = "#fff"; rr(ctx, x0 + 2, Bb.y + 6, 2.5, Bb.h - 12, 1); ctx.fill(); rr(ctx, x1 - 4.5, Bb.y + 6, 2.5, Bb.h - 12, 1); ctx.fill(); }
+      }
+      if (g && g.on && g.kind === "part" && d.edit && segs[g.i]) {
         const len = (i) => (d.edit.segments[i].f1 - d.edit.segments[i].f0) / d.fps, ex = (e) => HEAD + (e - this.scroll) * this.pps;
         const gx = ex(this.segE[g.i]), gw = len(g.i) * this.pps;
         ctx.fillStyle = "rgba(11,12,14,.62)"; rr(ctx, gx, V.y + 4, gw, tileH, 4); ctx.fill();

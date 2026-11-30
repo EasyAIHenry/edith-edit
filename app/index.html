@@ -111,6 +111,7 @@
     <section id="stage" aria-label="Preview">
       <div id="frame" class="frame">
         <video id="video" playsinline preload="auto"></video>
+        <video id="broll" class="hidden" muted playsinline preload="auto"></video>
         <canvas id="capcanvas"></canvas>
         <div id="badge" class="badge"></div>
         <div id="stage-msg" class="stage-msg"></div>
@@ -137,11 +138,18 @@
 
   <section id="timeline" aria-label="Timeline">
     <div class="tl-bar">
+      <div class="tl-tools">
+        <button id="tl-split" class="ghost small" type="button" title="Split the part under the red line in two. Shortcut: S">Split</button>
+        <button id="tl-del" class="ghost small" type="button" title="Take the selected part out of the edit, or remove the selected b-roll shot. Shortcut: Delete" disabled>Delete</button>
+        <button id="tl-undo" class="ghost small" type="button" title="Step back one change: a cut, a split, a trim, a move or a setting. Shortcut: Cmd+Z">Undo</button>
+        <span class="tl-sep"></span>
+        <button id="tl-add" class="ghost small" type="button" title="Add another take to this video. It is listened to, cut like the rest, and put at the end, where you can drag it into place.">Add footage</button>
+        <button id="tl-broll" class="ghost small" type="button" title="Lay a clip over your voice (b-roll). It starts at the red line; drag it and its edges on the B1 row.">Add b-roll</button>
+        <button id="tl-order" class="ghost small hidden" type="button" title="Put every part back in the order it was filmed.">Back to filmed order</button>
+        <button id="tl-hidden" class="ghost small hidden" type="button" title="B-roll whose moment was cut out of the edit. It comes back if you bring that moment back. Click to remove it for good."></button>
+      </div>
       <span class="dim" id="tl-info"></span>
       <div class="tl-tools">
-        <button id="tl-add" class="ghost small" type="button" title="Add another take to this video. It is listened to, cut like the rest, and put at the end, where you can drag it into place.">Add footage</button>
-        <button id="tl-order" class="ghost small hidden" type="button" title="Put every part back in the order it was filmed.">Back to filmed order</button>
-        <button id="tl-undo" class="ghost small" type="button" title="Step back one change: a cut, a move or a setting.">Undo</button>
         <button id="tl-replay" class="ghost small" type="button" title="Watch the edit being made again, from the start. Nothing is changed.">Replay the edit</button>
         <button id="tl-cuts" class="ghost small" type="button" title="See what was cut. Click a cut to bring it back.">Show cuts</button>
         <button id="tl-out" class="ghost small" type="button" aria-label="Zoom out">−</button>
@@ -153,6 +161,7 @@
   </section>
 
   <input id="look-input" type="file" accept=".cube" hidden>
+  <input id="broll-input" type="file" accept="video/*,.mp4,.mov,.m4v,.mkv,.avi,.mts,.webm" hidden>
   <input id="more-input" type="file" accept="video/*,.mp4,.mov,.m4v,.mkv,.avi,.mts,.webm" multiple hidden>
   <input id="sound-input" type="file" accept="audio/*,.mp3,.wav,.m4a,.aac,.aif,.aiff,.flac,.ogg" hidden>
   <canvas id="swarm" aria-hidden="true"></canvas>

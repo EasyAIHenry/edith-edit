@@ -202,13 +202,14 @@
   const atomEls = new Map();
   const fpsNum = () => (S && S.fps ? S.fps[0] / S.fps[1] : 25);
   const act = (fn) => { chain = chain.then(fn).catch((e) => console.error(e)); };
-  const decide = (patch) => api(`/api/projects/${enc(pid)}/decide`, { method: "POST", body: patch }).catch((e) => toast(e.message, true));
+  /** Send a change to the engine. Resolves true when it was taken, false (with the reason shown) when it was not. */
+  const decide = (patch) => api(`/api/projects/${enc(pid)}/decide`, { method: "POST", body: patch }).then(() => true, (e) => { toast(e.message, true); return false; });
 
   function openProject(id) {
     pid = id; S = null; chain = Promise.resolve();
     Object.assign(V, { live: false, replay: false, adding: false, ended: false, done: new Set(), active: null, shown: null, showCuts: false, mode: "edit", checksShown: 0, folds: new Set() });
     $("#home").classList.add("hidden"); $("#editor").classList.remove("hidden");
-    if (!tl) { tl = new EdithTimeline($("#tl")); tl.onSeek = seek; tl.onCut = toggleCut; tl.onMove = movePart; }
+    if (!tl) { tl = new EdithTimeline($("#tl")); tl.onSeek = seek; tl.onCut = toggleCut; tl.onMove = movePart; tl.onTrim = trimPart; tl.onShot = moveShot; tl.onSelect = renderTools; }
     hideCursors();
     if (es) es.close();
     es = new EventSource(`/api/projects/${enc(id)}/events`);
@@ -247,6 +248,7 @@
         tl.set({ total: S.total, peaks: S.peaks }); renderTranscript(); renderTop();
         toast(`${e.added.length > 1 ? `${e.added.length} clips` : e.added[0]} added: ${e.phrases} new phrase${e.phrases === 1 ? "" : "s"}, at the end. Drag a part on the timeline to move it.`); break;
       case "note": toast(e.text, !!e.bad); renderPlan(); break;
+      case "broll": tl.set({ broll: S.broll || [] }); break;        // a b-roll preview was made again
       case "idle": V.adding = false; renderExport(); renderInfo(); break;
       case "assistants": if (connect) { connect.connected = e.names; renderAi(false); } break;
       case "agent": showAgent(e); break;
@@ -257,7 +259,7 @@
 
   function hydrate() {
     V.live = !!S.running && !S.edit;
-    tl.set({ total: S.total || 0, fps: fpsNum(), peaks: S.peaks, edit: S.edit, captions: S.captions, sound: S.sound, strip: null });
+    tl.set({ total: S.total || 0, fps: fpsNum(), peaks: S.peaks, edit: S.edit, captions: S.captions, sound: S.sound, broll: S.broll || [], strip: null });
     if (S.edit) { Object.assign(tl.v, { k: 1, rawIn: 1, wave: 1, marked: null, caps: Infinity, music: 1, fx: Infinity }); V.shown = null; V.done = new Set(["organise", "listen", "deadair", "retakes", "captions", "sound"]); V.checksShown = 99; }
     else { Object.assign(tl.v, { k: 0, rawIn: S.total ? 1 : 0, wave: S.peaks ? 1 : 0, marked: new Set(), caps: 0 }); V.shown = new Set(); }
     V.adding = !!S.running && !!S.edit;                  // opened while footage is being added: it shows as busy until that is done
@@ -270,7 +272,7 @@
     img.src = `/media/${enc(pid)}/filmstrip.jpg?v=${S.filmstrip.v || 0}`;
     tl.set({ strip: { img, ...S.filmstrip } });
   }
-  function renderAll() { renderTop(); renderTranscript(); renderPlan(); renderOptions(); renderAi(); renderExport(); renderInfo(); }
+  function renderAll() { renderTop(); renderTranscript(); renderPlan(); renderOptions(); renderAi(); renderExport(); renderInfo(); renderTools(); }
 
   // ---------------------------------------------------------------- top bar
   function renderTop() {
@@ -285,15 +287,91 @@
   function renderInfo() {
     const el = $("#tl-info");
     if (!S || !S.edit) { el.textContent = S && S.total ? "Raw footage" : ""; $("#tl-order").classList.add("hidden"); return; }
-    el.textContent = V.adding ? "Edith is working on the footage…" : `${S.edit.segments.length} kept parts · ${S.edit.cuts.length} cuts · ${clock(S.total - S.edit.duration)} taken out${S.edit.reordered ? " · parts moved" : ""}. Drag a part to move it.`;
+    el.textContent = V.adding ? "Edith is working on the footage…" : `${S.edit.segments.length} kept parts · ${S.edit.cuts.length} cuts · ${clock(S.total - S.edit.duration)} taken out${S.edit.reordered ? " · parts moved" : ""}. Click a part to select it, drag it to move it, drag an edge to trim it.`;
     $("#tl-order").classList.toggle("hidden", !S.edit.reordered);
   }
+  // ---------------------------------------------------------------- cutting tools: select, split, delete, trim
+  const editing = () => S && S.edit && !V.adding && !V.live && tl.kk() >= 0.999;
+  function renderTools() {
+    const ok = !!editing(), sel = tl ? tl.sel : null;
+    $("#tl-split").disabled = !ok; $("#tl-del").disabled = !ok || !sel;
+    $("#tl-del").textContent = sel && sel.kind === "broll" ? "Remove shot" : "Delete";
+    // shots whose moment was cut cannot be seen on the timeline: say so, and offer to clear them
+    const lost = S && S.broll ? S.broll.filter((b) => b.hidden) : [], hb = $("#tl-hidden");
+    hb.classList.toggle("hidden", !lost.length); hb.textContent = `${lost.length} hidden shot${lost.length > 1 ? "s" : ""}`;
+  }
+  /** The tools act on the edit, at the red line: from the finished video's tab, go to the edit first. */
+  function onTheEdit() {
+    if (V.mode === "edit") return true;
+    setMode("edit", false); toast("You were watching the finished video. This is the edit now: put the red line where you want it and try again.");
+    return false;
+  }
+  /** Split the part under the playhead in two, on the frame the red line is on. */
+  function splitHere() {
+    if (!editing()) return toast(V.showCuts ? "Hide the cuts first, then split." : "Wait until the edit has finished.");
+    if (!onTheEdit()) return;
+    const fps = fpsNum(), f = Math.round(video.currentTime * fps), seg = S.edit.segments.find((s) => f > s.f0 + 2 && f < s.f1 - 2);
+    if (!seg) return toast("Put the red line inside a part, away from its edges, then split.");
+    video.pause(); decide({ split: { t: f / fps } }).then((ok) => ok && toast("Split. Select a half to delete it, or drag it somewhere else."));
+  }
+  /** Delete: the selected part leaves the edit (its lines are cut, and can be brought back), or the selected b-roll shot is removed. */
+  function deleteSelected() {
+    const sel = tl.sel; if (!editing() || !sel) return;
+    if (sel.kind === "broll") return void decide({ broll: { remove: sel.id } }).then((ok) => ok && toast("Shot removed. Undo puts it back."));
+    const part = S.edit.segments[sel.i]; if (!part) return;
+    if (S.edit.segments.length < 2) return toast("That is the only part left. An edit needs at least one.");
+    const lines = {}; for (const id of part.atoms) lines[id] = "cut";
+    video.pause(); decide({ lines }).then((ok) => ok && toast("Part deleted. Undo puts it back, or click its line in the transcript."));
+  }
+  /** An edge of a part was dragged by `by` seconds (to the right is positive). */
+  function trimPart(i, side, by) {
+    if (!editing()) return;
+    const part = S.edit.segments[i]; if (!part) return;
+    const atom = side === "in" ? part.atoms[0] : part.atoms[part.atoms.length - 1], cur = (S.decisions.trim || {})[atom] || [0, 0];
+    tl.keepSel = true; video.pause();
+    decide({ trim: side === "in" ? { atom, in: +(cur[0] + by).toFixed(3) } : { atom, out: +(cur[1] - by).toFixed(3) } });
+  }
+  /** A b-roll shot was dragged: its middle ("m") moves it, its left or right edge changes where it starts or how long it shows. */
+  function moveShot(id, edge, by) {
+    if (!editing()) return;
+    const b = (S.broll || []).find((x) => x.id === id && !x.hidden); if (!b) return;
+    const len = b.e1 - b.e0, set = { id };
+    if (edge === "m") set.at = tl.editToRaw(clamp(b.e0 + by, 0, Math.max(0, S.edit.duration - 0.3)) + 0.001);
+    else if (edge === "r") set.dur = +clamp(len + by, 0.3, b.length - b.from).toFixed(3);
+    else { const d = clamp(by, -Math.min(b.from, b.e0), len - 0.3); set.at = tl.editToRaw(b.e0 + d + 0.001); set.from = +(b.from + d).toFixed(3); set.dur = +(len - d).toFixed(3); }
+    decide({ broll: { set } });
+  }
+  /** Add b-roll: pick a clip, it is copied into the project, and laid over the edit from the red line for 3 seconds. */
+  async function addBroll(file) {
+    if (!editing()) return toast(V.showCuts ? "Hide the cuts first, then add b-roll." : "Wait until the edit has finished, then add b-roll.");
+    if (S.export.status === "working") return toast("Edith is exporting. Add b-roll when it has finished.");
+    if (!onTheEdit()) return;
+    const fps = fpsNum(), f = video.currentTime * fps, segs = S.edit.segments, at = (segs.find((s) => f >= s.f0 && f < s.f1 - 2) ? f : segs[0].f0) / fps + 0.002;
+    let r;
+    try {
+      if (file) {
+        if (!VIDEO.test(file.name)) return toast(`Edith reads ${KINDS}.`, true);
+        toast(`Copying ${file.name} in…`);
+        const res = await fetch(`/api/projects/${enc(pid)}/broll?name=${enc(file.name)}`, { method: "PUT", body: file });
+        r = await res.json().catch(() => ({})); if (!res.ok) return toast(r.error || `Could not add ${file.name}.`, true);
+      } else {
+        if (away) return $("#broll-input").click();
+        let paths; try { paths = (await api("/api/pick", { method: "POST" })).paths; } catch { return $("#broll-input").click(); }
+        if (!paths.length) return;
+        toast("Getting the clip ready…");
+        r = await api(`/api/projects/${enc(pid)}/broll`, { method: "POST", body: { path: paths[0] } });
+      }
+    } catch (e) { return toast(e.message, true); }
+    if (!(await decide({ broll: { add: { file: r.name, at, dur: Math.min(3, r.duration) } } }))) return;
+    toast("B-roll added at the red line. Drag it, or drag its edges, on the B1 row.");
+  }
+
   /** A part was dragged on the timeline: `from` and `to` are places in the edit (to = the part it should play just before; past the end = last). */
   function movePart(from, to) {
     if (!S || !S.edit || V.adding || V.live) return;
     const segs = S.edit.segments, part = segs[from]; if (!part) return;
     video.pause();
-    decide({ move: { atoms: part.atoms, before: to < segs.length ? segs[to].atoms[0] : null } }).then(() => toast(`Part ${from + 1} moved${to >= segs.length ? " to the end" : to === 0 ? " to the start" : ""}. Undo puts it back.`));
+    decide({ move: { atoms: part.atoms, before: to < segs.length ? segs[to].atoms[0] : null } }).then((ok) => ok && toast(`Part ${from + 1} moved${to >= segs.length ? " to the end" : to === 0 ? " to the start" : ""}. Undo puts it back.`));
   }
   function renderExport() {
     const b = $("#export"), fill = b.firstElementChild, label = b.lastElementChild, ex = S ? S.export : { status: "none" };
@@ -305,6 +383,7 @@
     else if (ex.status === "stale") { b.disabled = false; b.classList.add("stale"); label.textContent = "Export again"; }
     else { b.disabled = !!S.running; label.textContent = ex.status === "error" ? "Try export again" : "Export video"; }
     $("#tabs").children[1].disabled = !(ex.status === "done" || ex.status === "stale");
+    renderTools();
   }
 
   // ---------------------------------------------------------------- transcript
@@ -405,11 +484,11 @@
     decide({ lines });
   }
   function applyEdit() {
-    tl.set({ edit: S.edit, captions: S.captions, sound: S.sound });
+    tl.set({ edit: S.edit, captions: S.captions, sound: S.sound, broll: S.broll || [] });
     Object.assign(tl.v, { marked: null, caps: Infinity, rawIn: 1, wave: 1, music: 1, fx: Infinity }); if (!V.showCuts) tl.v.k = 1;
     V.shown = null; tl.fit(); playSeg = -1; V.ended = false;
     const top = $("#t-body").scrollTop; renderTranscript(); $("#t-body").scrollTop = top;
-    renderTop(); renderPlan(); renderOptions(); renderExport(); renderInfo();
+    renderTop(); renderPlan(); renderOptions(); renderExport(); renderInfo(); renderTools();
   }
 
   // ---------------------------------------------------------------- plan panel
@@ -594,7 +673,7 @@
   }
   async function animEdit() {
     swarm.hide([...team("read"), ...team("listen")]);
-    tl.set({ edit: S.edit, captions: S.captions, sound: S.sound }); Object.assign(tl.v, { k: 0, marked: new Set(), caps: 0, scan: null, rawIn: 1, wave: 1, music: 0, fx: 0 }); tl.fit();
+    tl.set({ edit: S.edit, captions: S.captions, sound: S.sound, broll: S.broll || [] }); Object.assign(tl.v, { k: 0, marked: new Set(), caps: 0, scan: null, rawIn: 1, wave: 1, music: 0, fx: 0 }); tl.fit();
     V.shown = new Set(); $("#t-body").classList.remove("quiet"); renderTranscript(); $("#t-body").scrollTop = 0; renderTop(); renderInfo();
     const dead = [], re = [];
     S.edit.cuts.forEach((c, i) => (["repeat", "false start", "retake", "your cut"].includes(c.kind) ? re : dead).push(i));
@@ -730,6 +809,18 @@
     if (!S.edit.segments.some((x) => f >= x.f0 && f < x.f1) && S.edit.segments.length) video.currentTime = S.edit.segments[0].f0 / fps + 0.004;
   }
   video.addEventListener("loadedmetadata", parkOnEdit);
+  /** The b-roll shot that covers this moment of the edit is shown over the picture, in step with it. null hides it. */
+  const shotVideo = $("#broll");
+  function showShot(e) {
+    const b = e == null || !S || !S.broll ? null : S.broll.find((x) => !x.hidden && e >= x.e0 && e < x.e1);
+    if (!b) { if (!shotVideo.classList.contains("hidden")) { shotVideo.classList.add("hidden"); shotVideo.pause(); } return; }
+    const src = `/media/${enc(pid)}/broll/${enc(b.file)}?v=${b.v || 0}`;
+    if (shotVideo.dataset.src !== src) { shotVideo.dataset.src = src; shotVideo.src = src; }
+    const want = b.from + (e - b.e0);
+    if (shotVideo.readyState >= 1 && Math.abs(shotVideo.currentTime - want) > (video.paused ? 0.04 : 0.3)) shotVideo.currentTime = want;
+    if (video.paused) { if (!shotVideo.paused) shotVideo.pause(); } else if (shotVideo.paused) shotVideo.play().catch(() => {});
+    shotVideo.classList.remove("hidden");
+  }
   video.addEventListener("ended", () => { if (V.mode === "edit") V.ended = true; });       // the preview ran out under the last part: Play starts the edit again
   function setMode(mode, play) {
     V.mode = mode; for (const b of $("#tabs").children) b.classList.toggle("on", b.dataset.v === mode);
@@ -760,10 +851,10 @@
     if (!S || !video.dataset.src) { $("#badge").textContent = ""; return; }
     const fps = fpsNum(), t = video.currentTime;
     if (V.mode === "final") {
-      $("#badge").textContent = "FINISHED VIDEO"; $("#time").textContent = `${clock(t)} / ${clock(video.duration || S.export.duration)}`;
+      showShot(null); $("#badge").textContent = "FINISHED VIDEO"; $("#time").textContent = `${clock(t)} / ${clock(video.duration || S.export.duration)}`;
       video.style.transform = ""; tl.v.play = tl.editToRaw(t); tl.touch(); return;
     }
-    if (!S.edit) { $("#badge").textContent = `RAW · ${clock(S.total)}`; $("#time").textContent = `${clock(t)} / ${clock(S.total)}`; tl.v.play = t; tl.touch(); return; }
+    if (!S.edit) { showShot(null); $("#badge").textContent = `RAW · ${clock(S.total)}`; $("#time").textContent = `${clock(t)} / ${clock(S.total)}`; tl.v.play = t; tl.touch(); return; }
     const segs = S.edit.segments, f = t * fps;
     let si = -1, acc = 0, ef = null;
     for (let i = 0; i < segs.length; i++) { if (f >= segs[i].f0 - 0.01 && f < segs[i].f1 - 0.02) { si = i; ef = acc + (f - segs[i].f0); break; } acc += segs[i].f1 - segs[i].f0; }
@@ -782,6 +873,7 @@
       }
     }
     video.style.transform = si >= 0 && segs[si].zoom > 1 ? `scale(${segs[si].zoom})` : "";
+    showShot(ef != null ? ef / fps : null);
     if (ef != null && S.captions.length && tl.v.caps > 0) {
       const o = { ...S.project.options, ...(S.decisions.options || {}) }, style = EdithCaptions.styleOf(o.captionStyle, S.decisions.captionStyleCustom);
       cctx.scale(cc.width / 1080, cc.height / 1920); EdithCaptions.draw(cctx, 1080, 1920, S.captions, Math.floor(ef), style);
@@ -823,9 +915,20 @@
     sheet.addEventListener("click", (e) => { if (e.target === sheet) shut(); });
     window.addEventListener("keydown", (e) => { if (e.key === "Escape" && !sheet.classList.contains("hidden")) shut(); });
     $("#tl-replay").addEventListener("click", replay);
-    $("#tl-order").addEventListener("click", () => { if (S && S.edit && S.edit.reordered) decide({ order: null }).then(() => toast("Every part is back in the order it was filmed.")); });
+    $("#tl-order").addEventListener("click", () => { if (S && S.edit && S.edit.reordered) decide({ order: null }).then((ok) => ok && toast("Every part is back in the order it was filmed.")); });
     $("#tl-undo").addEventListener("click", () => { if (S && S.edit) api(`/api/projects/${enc(pid)}/undo`, { method: "POST" }).then((r) => toast(r.ok ? "Last change undone." : "Nothing to undo."), (e) => toast(e.message, true)); });
     $("#tl-add").addEventListener("click", addMore);
+    $("#tl-split").addEventListener("click", splitHere);
+    $("#tl-del").addEventListener("click", deleteSelected);
+    $("#tl-broll").addEventListener("click", () => addBroll(null));
+    $("#tl-hidden").addEventListener("click", () => { const ids = (S && S.broll ? S.broll : []).filter((b) => b.hidden).map((b) => b.id); if (ids.length) decide({ broll: { remove: ids } }).then((ok) => ok && toast(`${ids.length} hidden shot${ids.length > 1 ? "s" : ""} removed. Undo puts ${ids.length > 1 ? "them" : "it"} back.`)); });
+    $("#broll-input").addEventListener("change", () => { const f = $("#broll-input").files[0]; $("#broll-input").value = ""; if (f) addBroll(f); });
+    window.addEventListener("keydown", (e) => {
+      if ($("#editor").classList.contains("hidden") || /INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName) || document.querySelector(".sheet:not(.hidden)")) return;
+      if ((e.key === "Delete" || e.key === "Backspace") && tl && tl.sel) { e.preventDefault(); deleteSelected(); }
+      else if ((e.key === "s" || e.key === "S") && !e.metaKey && !e.ctrlKey && !e.altKey) { e.preventDefault(); splitHere(); }
+      else if ((e.key === "z" || e.key === "Z") && (e.metaKey || e.ctrlKey) && !e.shiftKey) { e.preventDefault(); $("#tl-undo").click(); }
+    });
     $("#more-input").addEventListener("change", () => { const list = [...$("#more-input").files]; $("#more-input").value = ""; if (list.length) sendMore(list); });
     $("#tl-fit").addEventListener("click", () => tl.fit());
     $("#tl-in").addEventListener("click", () => tl.zoomAt(tl.W / 2, 1.5));
@@ -834,7 +937,7 @@
       if (!S || !S.edit) return;
       V.showCuts = !V.showCuts; $("#tl-cuts").classList.toggle("on", V.showCuts); $("#tl-cuts").textContent = V.showCuts ? "Hide cuts" : "Show cuts";
       tl.v.marked = null; const from = tl.v.k, to = V.showCuts ? 0 : 1;
-      await tween(520, (q) => { tl.v.k = from + (to - from) * ease(q); tl.fit(); renderTop(); });
+      await tween(520, (q) => { tl.v.k = from + (to - from) * ease(q); tl.fit(); renderTop(); }); renderTools();
     });
     window.addEventListener("keydown", (e) => { if (e.code === "Space" && !/INPUT|SELECT|TEXTAREA|BUTTON/.test(document.activeElement.tagName) && !$("#editor").classList.contains("hidden")) { e.preventDefault(); togglePlay(); } });
     requestAnimationFrame(frameLoop);

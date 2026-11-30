@@ -95,6 +95,27 @@ The edit starts in the order you filmed it. To change that, drag a part on the t
 
 "Add footage" brings another take into a video that is already edited. Only the new clip is listened to; it is cut by the same rules and put at the end of the timeline, where you can drag its parts into place. Your cuts and moves stay as they were. A clip needs someone talking in it: one with no speech is refused and the project is left untouched. The same cut rules then run over old and new together, so a line that is read again straight after the old footage ends can replace the read before it; a retake of something from much earlier is yours to cut.
 
+## Cutting tools
+
+The timeline works the way you know from other editors. The red line is where you are.
+
+| Do this | To |
+|---|---|
+| Click a part | Select it. It gets a white frame with a grip on each edge. |
+| Drag a part | Move it to another place in the edit. |
+| Drag a grip | Trim that edge: pull it in to cut into the part, pull it out to open the part up again (3 seconds at most, never into another kept line). |
+| "Split", or press S | Cut the part under the red line in two, on that frame. Each half can then be moved, trimmed or deleted. |
+| "Delete", or press Delete | Take the selected part out of the edit. Its line is struck out in the transcript; click it there to bring it back. |
+| "Undo", or Cmd+Z | Step back one change, as many times as you need. |
+
+Nothing touches your footage: every one of these is a choice saved in the project, and the export follows it. A caption is kept for a word when the middle of the word is still in the edit.
+
+## B-roll
+
+"Add b-roll" lays a clip over your voice: you keep talking, the picture changes. The clip is copied into the project (`09 B-roll`) and starts at the red line for 3 seconds. On the B1 row, drag it to move it and drag its edges to make it longer or shorter. Select it and press Delete to remove it. Captions stay on top of it. It is tied to the words it sits over, so it moves with them when you move a part, and hides when that moment is cut.
+
+B-roll is picture only: the sound of the clip is not used. Flat (log) b-roll gets the same measured colour correction as your footage. After an export, a check finds every shot in the finished video and compares it with the clip.
+
 ## Export settings
 
 Under EXPORT you choose how the finished file is made. The video is always 9:16.
@@ -143,6 +164,7 @@ While an edit is made, coloured, named cursors with motion trails work across th
   06 Styles       caption looks for this project
   07 Music        a music track of your own, if you add one
   08 Sound effects  sounds of your own, if you add any
+  09 B-roll        clips you laid over your voice, if you add any
   README.md       this layout, in plain words
   AGENTS.md       how an AI assistant should edit this project
 ```
@@ -174,7 +196,8 @@ How it works: the app opens a private door, a socket file in `~/.edith-edit` tha
 
 - Sound in the preview. Music, effects and the cleaned voice are heard in the finished video; the preview plays your voice as recorded.
 - Echo removal. The clean-up turns steady room noise down; it does not take the room's echo out of your voice.
-- B-roll (a shot laid over your voice), titles, covers. A clip with no speech cannot be added yet.
+- Titles, text on screen, stickers, transitions, speed changes, covers. The sound of a b-roll clip.
+- A clip with no speech as a part of its own ("Add footage" needs someone talking; use "Add b-roll" to lay it over your voice).
 - Taking an added clip out again: cut its lines instead. Moving parts by touch on a phone or tablet: use a mouse or trackpad.
 - Framing by face. It fills 9:16 from the centre, leaning to the top.
 - Judging meaning by itself. A retake that is worded quite differently, or a sentence that makes no sense, is marked "check" or missed. A connected Claude or ChatGPT does this part (see above).
