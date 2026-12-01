@@ -107,7 +107,7 @@ export function listProjects() {
   if (!exists(PROJECTS_DIR)) return [];
   return fs.readdirSync(PROJECTS_DIR, { withFileTypes: true })
     .filter((d) => d.isDirectory() && exists(path.join(PROJECTS_DIR, d.name, "project.json")))
-    .map((d) => { const p = readJson(path.join(PROJECTS_DIR, d.name, "project.json"), {}); return { id: d.name, name: p.name || d.name, created: p.created, status: p.status, duration: p.total, edit: p.editDuration, exports: (p.exports || []).length }; })
+    .map((d) => { const p = readJson(path.join(PROJECTS_DIR, d.name, "project.json"), {}); return { id: d.name, name: p.name || d.name, created: p.created, status: p.status, duration: p.total, edit: p.editDuration, exports: (p.exports || []).length, ...(typeof p.batch === "string" ? { batch: p.batch } : {}) }; })
     .sort((a, b) => String(b.created).localeCompare(String(a.created)));
 }
 
@@ -163,7 +163,17 @@ export function loadProject(id) {
   const name = safeName(p.name || id);
   if (!exists(path.join(dir, "AGENTS.md")) || fs.readFileSync(path.join(dir, "AGENTS.md"), "utf8") !== AGENTS(name)) writeText(path.join(dir, "AGENTS.md"), AGENTS(name));
   if (!exists(path.join(dir, "CLAUDE.md")) || fs.readFileSync(path.join(dir, "CLAUDE.md"), "utf8") !== "@AGENTS.md\n") writeText(path.join(dir, "CLAUDE.md"), "@AGENTS.md\n");
-  return { ...p, id: path.basename(dir), dir };
+  // the id is the folder's real name: on a Mac "My Video" and "my video" are one folder, and must be one project here too
+  let real = dir; try { real = fs.realpathSync.native(dir); } catch {}
+  return { ...p, id: path.basename(real), dir: path.join(PROJECTS_DIR, path.basename(real)) };
+}
+/** Remove a project that never got a clip (a failed start). Anything with footage or an edit in it is left alone. */
+export function removeEmptyProject(id) {
+  const dir = projectDir(id), p = readJson(path.join(dir, "project.json"));
+  if (!p || (p.sources || []).length || (p.exports || []).length || exists(path.join(dir, FOLDERS.transcript, "lines.json"))) return false;
+  let files = []; try { files = fs.readdirSync(path.join(dir, FOLDERS.footage)); } catch {}
+  if (files.some((n) => !n.startsWith("."))) return false;
+  fs.rmSync(dir, { recursive: true, force: true }); return true;
 }
 export function saveProject(project) {
   const { dir, ...rest } = project;

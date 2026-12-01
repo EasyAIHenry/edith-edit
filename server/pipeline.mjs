@@ -39,7 +39,7 @@ export class Session extends EventEmitter {
     this.s = {
       steps: STEPS.map(([id, label]) => ({ id, label, status: "wait", detail: "" })),
       total: project.total || 0, fps: project.fps || null, sources: project.sources || [],
-      peaks: null, speech: [], heard: [], atoms: [], words: [], lines: [], edit: null, captions: [], stats: null, sound: null, broll: [], titles: [], capWords: [], capsHidden: 0, capHeard: [],
+      peaks: null, speech: [], heard: [], atoms: [], words: [], lines: [], edit: null, captions: [], stats: null, sound: null, broll: [], titles: [], capWords: [], capsHidden: 0, capHeard: [], queued: 0,
       proxy: { ready: false, p: 0 }, filmstrip: null, export: { status: "none", p: 0 }, error: null, relistened: 0, model: null,
     };
     const pm = readJson(P(project.dir, "previews", "proxy.json"), {});
@@ -68,9 +68,11 @@ export class Session extends EventEmitter {
   fail(e) {
     const active = this.s.steps.find((x) => x.status === "active");
     if (active) { active.status = "error"; active.detail = e.message; }
-    this.project.status = "error"; saveProject(this.project);
+    this.project.status = "error"; this.project.error = String(e.message || "It stopped with a problem.").slice(0, 400); saveProject(this.project);   // kept, so the reason is still there after a restart
     this.send("error", { error: e.message, steps: this.s.steps });
   }
+  /** Stop whatever tools are running for this project (used when one has hung): the run then fails and says so. */
+  killJobs() { for (const c of this.children) { try { c.kill("SIGKILL"); } catch {} } }
   track = (child) => { this.children.add(child); child.on("close", () => this.children.delete(child)); };
   stop() { for (const c of this.children) { try { c.kill("SIGKILL"); } catch {} } fs.unwatchFile(P(this.project.dir, "edit", "decisions.json")); }
 
@@ -81,6 +83,7 @@ export class Session extends EventEmitter {
       for (const n of names) if (/\.part\.mp4$|\.graph\.txt$|\.tmp-\d+$/.test(n)) fs.rmSync(P(this.project.dir, folder, n), { force: true });
     }
     if (this.project.status === "working") { this.project.status = exists(P(this.project.dir, "transcript", "lines.json")) ? "ready" : "new"; saveProject(this.project); }
+    if (this.project.status === "error" && typeof this.project.error === "string") this.s.error = this.project.error;
   }
 
   // ---------------------------------------------------------------- reopen a project that was already edited
@@ -110,7 +113,7 @@ export class Session extends EventEmitter {
     if (this.running) return;
     this.running = true; this.s.error = null;
     for (const st of this.s.steps) { st.status = "wait"; st.detail = ""; }
-    this.project.status = "working"; saveProject(this.project);
+    this.project.status = "working"; delete this.project.error; saveProject(this.project); this.runs = (this.runs || 0) + 1;
     this.send("start", { running: true, steps: this.s.steps, heard: [], atoms: [], words: [], lines: [], edit: null, captions: [], stats: null, export: { status: "none", p: 0 }, error: null });
     try {
       await this.organise();
@@ -125,18 +128,20 @@ export class Session extends EventEmitter {
 
   async organise() {
     this.step("organise", "active", "Looking at your clips");
-    const good = [];
+    const good = [], unreadable = [];
     for (const src of this.project.sources) {
       if (!exists(src.path)) throw new Error(`Can't find ${src.name}. Was the drive unplugged?`);
-      const info = await probe(src.path);
-      if (!info.ok) { src.skipped = info.reason; continue; }
+      // a file that cannot be read is left out (the other takes still make a video); when it is the tool or the permissions, say that instead
+      const info = await probe(src.path).catch((e) => { if (/not permitted|permission denied|ENOENT|EACCES|spawn/i.test(String(e && e.message))) throw e; return { ok: false, reason: "could not be opened as a video (damaged, unfinished, or not a video)", unreadable: true }; });
+      if (!info.ok) { src.skipped = info.reason; if (info.unreadable) unreadable.push(src.name); continue; }
       Object.assign(src, info); good.push(src);
       // colour: a few frames are measured to tell flat (log) footage from normal footage. A clip that cannot be measured is left as filmed.
       src.look = await findLook(src.path, info.duration, { onChild: this.track }).catch(() => null);
       delete src.grade;
       this.send("source", { sources: this.project.sources }, { name: src.name });
     }
-    if (!good.length) throw new Error("None of these files has video in it.");
+    if (!good.length) throw new Error(unreadable.length ? `${unreadable.join(", ")} could not be opened as a video. The file may be damaged or unfinished, or it is not a video.` : "None of these files has video in it.");
+    if (unreadable.length) this.send("note", {}, { text: `${unreadable.join(", ")} could not be opened as a video and was left out.`, bad: true });
     if (good.reduce((n, x) => n + x.duration, 0) > 3 * 3600) throw new Error("That is more than 3 hours of footage. Try it in smaller batches.");
     // the order they were filmed. Clips added to an edited video later (batch 1, 2 ...) always stay after the ones before them.
     good.sort((a, b) => (a.batch || 0) - (b.batch || 0) || String(a.created || a.name).localeCompare(String(b.created || b.name)));

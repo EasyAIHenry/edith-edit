@@ -280,3 +280,19 @@ kbd { font: 600 11px "SF Mono", Menlo, monospace; background: #1b1e23; border: 1
 @media (max-width: 1560px) { #tl-info { display: none; } .tl-bar { justify-content: space-between; } }
 @media (max-width: 1400px) { .tl-tools { gap: 4px; } .tl-tools .ghost.small { padding: 5px 7px; } .tl-select { padding: 4px 3px; } .tl-sep { margin: 0 1px; } }
 .cap-edit select { background: #0f1114; color: #fff; border: 1px solid #4a505a; border-radius: 8px; height: 30px; padding: 0 6px; font: inherit; font-size: 12px; }
+/* several clips: separate videos or takes of one */
+#many button { display: grid; gap: 3px; text-align: left; padding: 10px 12px; }
+#many button span { font-size: 12px; color: var(--dim); font-weight: 400; }
+.proj.busy .meta { color: var(--accent); }
+/* the videos started together: always in view above the preview, one click from each other */
+.batch { position: absolute; top: 58px; left: 50%; transform: translateX(-50%); z-index: 6; display: flex; align-items: center; gap: 6px; max-width: min(92vw, 980px); overflow-x: auto; padding: 5px 8px; background: rgba(16, 18, 21, .92); border: 1px solid var(--line); border-radius: 12px; scrollbar-width: thin; }
+.batch .lead { color: var(--dim); font-size: 12px; white-space: nowrap; padding: 0 4px; }
+.batch button { flex: none; display: flex; align-items: center; gap: 6px; max-width: 190px; padding: 4px 9px; border: 1px solid var(--line); border-radius: 8px; font-size: 12px; color: var(--txt); background: var(--panel); white-space: nowrap; }
+.batch button .nm { overflow: hidden; text-overflow: ellipsis; }
+.batch button .st { color: var(--dim); font-size: 11px; }
+.batch button.on { border-color: var(--lime); background: #0e1a22; color: #fff; }
+.batch button.ready .st { color: #34d399; }
+.batch button.now .st { color: var(--accent); }
+.batch button.bad .st { color: #f87171; }
+/* with the strip showing, the picture starts below it (the strip never covers the video) */
+#editor.has-batch #stage { padding-top: 58px; }

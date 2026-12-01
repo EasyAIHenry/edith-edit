@@ -17,6 +17,7 @@ Everything runs on your own Mac. Nothing is uploaded.
 - **B-roll.** Lay another clip over your voice. You keep talking, the picture changes.
 - **Colour.** Flat, grey-looking (log) footage is spotted and corrected for you. You can add your camera maker's own look file (DJI, Sony, Apple, Insta360).
 - **Sound.** Your voice is cleaned up and levelled. Add your own music and it sits under your voice. Soft sound effects on the cuts if you want them.
+- **Several videos in one go.** Drop a handful of clips and get one edited video for each. They are done one after another; a clip that cannot be used is skipped and the rest carry on.
 - **Add more footage later.** A new take is cut the same way and put at the end, ready to drag into place.
 - **Export 9:16** in 720p, 1080p or 4K, with the captions burned in. The app then checks the finished video itself: length, loudness, no dead air left, every word whole.
 - **Ask your own AI.** Connect your Claude or ChatGPT (Codex) and ask for changes in plain words. Edith edit never asks for your login.
@@ -63,7 +64,7 @@ To remove it: delete `~/.edith-edit` and the `edith-edit` command the installer 
 
 ## Your first video in 3 steps
 
-1. **Drop a raw take onto the page**, or click "choose files". One take or many. Picked a wrong clip? The × on its row takes it off the list.
+1. **Drop your clips onto the page**, or click "choose files". Picked a wrong clip? The × on its row takes it off the list. With more than one clip, say what they are: **Separate videos** (each clip becomes its own edited video, one after another) or **Takes of one video** (all clips joined into one).
 2. **Press "Edit it" and watch.** It listens to the whole take, cuts the dead air and the earlier reads, lays the captions and exports. The first edit takes a few minutes, mostly the listening.
 3. **Change what you like, then press "Export again".** Click a line in the transcript to cut it or bring it back. Double-click a caption to change its words. Pick a style (Punchy, Clean, One word, Boxed, No captions) for a different feel. "Show in Finder" takes you to the finished file.
 

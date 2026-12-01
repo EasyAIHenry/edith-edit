@@ -32,16 +32,22 @@
   function toast(msg, bad = false, action = null) {
     const t = $("#toast"); t.textContent = msg; t.className = "toast" + (bad ? " bad" : "") + ($("#home").classList.contains("hidden") ? "" : " low");
     if (action) t.append(h("button", { class: "ghost small", type: "button", onclick: () => { t.classList.add("hidden"); action.run(); } }, action.label));
+    toastAt = Date.now(); toastBad = bad;
     clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.add("hidden"), action ? 12000 : bad ? 7000 : 3600);
   }
-  function tween(ms, fn) { return new Promise((res) => { const t0 = performance.now(); const step = (now) => { const p = clamp((now - t0) / ms, 0, 1); fn(p); if (p < 1) requestAnimationFrame(step); else res(); }; requestAnimationFrame(step); }); }
+  let toastAt = 0, toastBad = false;
+  /** Is a note showing that should not be replaced yet (a problem, or one that only just appeared)? */
+  const toastBusy = () => !$("#toast").classList.contains("hidden") && (toastBad ? Date.now() - toastAt < 7000 : Date.now() - toastAt < 4000);
+  // (when the video is left mid-animation the drawing has nothing to draw on: the animation stops quietly)
+  let epoch = 0;                                         // goes up each time a video is opened or left: its animations stop there
+  function tween(ms, fn) { return new Promise((res) => { const t0 = performance.now(); const mine = epoch; const step = (now) => { if (mine !== epoch) return; const p = clamp((now - t0) / ms, 0, 1); try { fn(p); } catch (e) { if (S) console.error(e); return res(); } if (p < 1) requestAnimationFrame(step); else res(); }; requestAnimationFrame(step); }); }
 
   // =====================================================================================================
   // START SCREEN
   // =====================================================================================================
   let away = false;                                     // true when this window is on another device (private link): files can only be copied in
   const picked = [];                                   // { name, size, path? (chosen), file? (dropped) }
-  const choice = { pacing: "tight", captionStyle: "lime-pop", captions: true };
+  const choice = { pacing: "tight", captionStyle: "lime-pop", captions: true, many: "each" };       // many: several clips are "each" its own video, or takes of "one"
   const VIDEO = /\.(mp4|mov|m4v|mkv|avi|mts|webm)$/i;
   const SAMPLE = [{ text: "the way I like", f0: 0, f1: 40, words: [{ w: "the", f: 0 }, { w: "way", f: 3 }, { w: "I", f: 6 }, { w: "like", f: 9 }] }];
 
@@ -57,13 +63,8 @@
     if (fb) $("#fb-form").href = fb; if (com) $("#fb-community").href = com;
     $("#fb-form").classList.toggle("hidden", !fb); $("#fb-community").classList.toggle("hidden", !com);
     for (const b of ["#feedback-home", "#feedback-top"]) $(b).classList.toggle("hidden", !fb && !com);
-    $("#drop-how").textContent = away ? "They are copied to the Mac that runs Edith edit. One take or many. MP4 or MOV." : "One take or many. MP4 or MOV.";
-    const list = $("#recent-list"); list.replaceChildren();
-    for (const p of home.projects) {
-      const meta = p.edit ? `${clock(p.duration)} raw → ${clock(p.edit)} · ${p.exports ? `${p.exports} export${p.exports > 1 ? "s" : ""}` : "not exported yet"}` : p.status === "error" ? "stopped with a problem" : "not edited yet";
-      list.append(h("button", { class: "proj", type: "button", onclick: () => openProject(p.id) }, h("span", { class: "nm" }, p.name), h("span", { class: "meta" }, meta)));
-    }
-    $("#recent").classList.toggle("hidden", !home.projects.length);
+    $("#drop-how").textContent = away ? "They are copied to the Mac that runs Edith edit. One clip or several. MP4 or MOV." : "One clip or several. MP4 or MOV.";
+    renderRecent(home);
     $("#recent-folder").textContent = `Projects live in ${home.folder}`;
     const missing = [];
     if (!home.tools.ffmpeg) missing.push("ffmpeg (the video tool) is not installed");
@@ -87,6 +88,18 @@
     box.append(h("button", { type: "button", class: "style" + (!choice.captions ? " on" : ""), onclick: () => pick("none") }, h("div", { class: "none" }, "off"), h("b", {}, "No captions")));
   }
 
+  function renderRecent(home) {
+    const list = $("#recent-list"), q = home.queue || { running: null, waiting: [] };
+    const metaOf = (p) => { const at = q.waiting.indexOf(p.id); return q.running === p.id || p.status === "working" ? "being edited now" : at >= 0 ? (at === 0 ? "waiting, next in line" : `waiting, ${at + 1} in line`)
+      : p.edit ? `${clock(p.duration)} raw → ${clock(p.edit)} · ${p.exports ? `${p.exports} export${p.exports > 1 ? "s" : ""}` : "not exported yet"}` : p.status === "error" ? "stopped with a problem" : "not edited yet"; };
+    const busy = (p) => q.running === p.id || q.waiting.includes(p.id);
+    const rows = [...list.children], same = rows.length === home.projects.length && home.projects.every((p, i) => rows[i].dataset.id === p.id);
+    if (same) home.projects.forEach((p, i) => { const m = rows[i].querySelector(".meta"), text = metaOf(p); if (m.textContent !== text) m.textContent = text; rows[i].classList.toggle("busy", busy(p)); rows[i].querySelector(".nm").textContent = p.name; });
+    else list.replaceChildren(...home.projects.map((p) => h("button", { class: "proj" + (busy(p) ? " busy" : ""), type: "button", dataset: { id: p.id }, onclick: () => openProject(p.id) }, h("span", { class: "nm" }, p.name), h("span", { class: "meta" }, metaOf(p)))));
+    $("#recent").classList.toggle("hidden", !home.projects.length);
+    if (q.running || q.waiting.length) watchLine();                                   // something is in the line: keep this screen up to date
+  }
+  async function loadRecent() { try { renderRecent(await api("/api/home")); } catch {} }
   function renderPicked() {
     const box = $("#clips"); box.replaceChildren();
     for (const p of picked) box.append(h("div", { class: "clip" }, h("span", { class: "dot" }), h("span", { class: "nm" }, p.name), h("span", { class: "dim" }, p.size ? `${big(p.size)}, copied in` : p.path ? "stays where it is" : ""), p.file ? (p.bar = h("span", { class: "bar" }, h("i"))) : null,
@@ -95,7 +108,11 @@
     $("#tips").classList.toggle("hidden", !!picked.length);
     $("#demo").classList.toggle("hidden", !!picked.length || !demo);
     if (picked.length && !$("#pname").value) $("#pname").value = picked[0].name.replace(/\.[^.]+$/, "").replace(/[_-]+/g, " ").slice(0, 60);
-    $("#setup-note").textContent = picked.length > 1 ? `${picked.length} clips, joined in the order they were filmed.` : "";
+    const many = picked.length > 1, each = many && choice.many === "each";
+    $("#many-field").classList.toggle("hidden", !many);
+    $("#pname-field").classList.toggle("hidden", each);                      // separate videos are named after their clips
+    $("#go").textContent = each ? `Edit ${picked.length} videos` : "Edit it";
+    $("#setup-note").textContent = !many ? "" : each ? `${picked.length} videos, edited one after another. Each is named after its clip.` : `${picked.length} clips, joined into one video in the order they were filmed.`;
   }
   // ---- "See it work": a recording of a real edit, with the step it is on lit up beside it
   let demo = null;
@@ -185,21 +202,116 @@
     drop.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); choose(); } });
     for (const b of $("#pacing").children) b.addEventListener("click", () => { choice.pacing = b.dataset.v; for (const o of $("#pacing").children) o.classList.toggle("on", o === b); });
     $("#reset").addEventListener("click", () => { picked.length = 0; $("#pname").value = ""; renderPicked(); });
+    for (const b of $("#many").children) b.addEventListener("click", () => { choice.many = b.dataset.v; for (const o of $("#many").children) o.classList.toggle("on", o === b); renderPicked(); });
     $("#setup").addEventListener("submit", async (e) => {
       e.preventDefault(); if (!picked.length) return;
-      const go = $("#go"); go.disabled = true; go.textContent = "Setting up your project…";
+      const go = $("#go"); go.disabled = true; go.textContent = "Setting up…";
+      const { many, ...look } = choice, options = { ...look, names: $("#names").value };
+      const nameOf = (p) => p.name.replace(/\.[^.]+$/, "").replace(/[_-]+/g, " ").trim().slice(0, 60) || "My video";
+      // separate videos: one project per clip. Takes of one video (or a single clip): one project with every clip in it.
+      const groups = picked.length > 1 && many === "each" ? picked.map((p) => ({ name: nameOf(p), clips: [p] })) : [{ name: $("#pname").value || "My video", clips: [...picked] }];
+      // two clips with the same file name (two cards both holding C0001): the videos get different names
+      { const used = new Map(); for (const g of groups) { const k = g.name.toLowerCase(), n = (used.get(k) || 0) + 1; used.set(k, n); if (n > 1) g.name = `${g.name} (${n})`; } }
+      const made = [], failed = [], notes = [];
+      const batch = groups.length > 1 ? [...crypto.getRandomValues(new Uint8Array(6))].map((b) => b.toString(16).padStart(2, "0")).join("") : undefined;
       try {
-        const { id, problems } = await api("/api/projects", { method: "POST", body: { name: $("#pname").value || "My video", options: { ...choice, names: $("#names").value }, paths: picked.filter((p) => p.path).map((p) => p.path) } });
-        const drops = picked.filter((x) => x.file);
-        for (const [i, p] of drops.entries()) await upload(id, p, (how) => { go.textContent = `Copying ${drops.length > 1 ? `clip ${i + 1} of ${drops.length}` : "your clip"} in: ${how}`; });
-        if (drops.length) go.textContent = "Starting the edit…";
-        if (problems.length) toast(problems[0], true);
-        await api(`/api/projects/${enc(id)}/run`, { method: "POST" });
+        for (const [g, group] of groups.entries()) {
+          const of = groups.length > 1 ? ` (video ${g + 1} of ${groups.length})` : "";
+          let id = null;
+          try {
+            const r = await api("/api/projects", { method: "POST", body: { name: group.name, options, batch, paths: group.clips.filter((p) => p.path).map((p) => p.path) } });
+            id = r.id;
+            const drops = group.clips.filter((x) => x.file);
+            for (const [i, p] of drops.entries()) await upload(id, p, (how) => { go.textContent = `Copying ${drops.length > 1 ? `clip ${i + 1} of ${drops.length}` : "your clip"} in${of}: ${how}`; });
+            notes.push(...r.problems);                                         // a take that was left out of a video that still has others
+            made.push({ id, name: group.name });
+          } catch (err) {
+            // the start failed: the empty project it may have left is taken away again (the app refuses if anything is in it)
+            if (id) await fetchPass(`/api/projects/${enc(id)}`, { method: "DELETE" }).catch(() => {});
+            if (groups.length === 1) throw err; failed.push(`${group.name}: ${err.message}`);
+          }
+        }
+        if (!made.length) throw new Error(failed[0] || "Nothing could be started.");
+        go.textContent = "Starting the edit…";
+        let q = null; try { q = await api("/api/queue", { method: "POST", body: { ids: made.map((m) => m.id) } }); } catch (err) { notes.push(err.message); }      // they are made either way: opening one starts it
         picked.length = 0; $("#pname").value = ""; renderPicked();
-        openProject(id);
+        if (made.length > 1 || (q && q.running !== made[0].id)) watchLine(made.map((m) => m.id));
+        openProject(made[0].id);
+        const behind = q && q.running && q.running !== made[0].id;
+        // said after the video has opened (opening clears the note that was showing)
+        setTimeout(() => {
+          if (failed.length) toast(`${failed.length} clip${failed.length > 1 ? "s" : ""} could not be used. ${failed[0]}`, true);
+          else if (notes.length) toast(notes[0], true);
+          else if (behind) toast(made.length > 1 ? `${made.length} videos. Another video is being edited now; yours start when it has finished, one after another.` : "Another video is being edited now. Yours starts when it has finished.");
+          else if (made.length > 1) toast(`${made.length} videos. Edith edits them one after another; this is the first. The strip above the picture shows them all: click one to open it.`);
+        }, 700);
       } catch (err) { toast(err.message, true); }
-      go.disabled = false; go.textContent = "Edit it";
+      go.disabled = false; renderPicked();
     });
+  }
+
+  // ---- the videos that were started together: a strip in the editor that is always there, so nobody thinks only one was made.
+  /** The videos that belong with this one: the same batch, or (for videos made before batches had a name) made within seconds of each other. */
+  function siblings(home, id) {
+    const all = [...home.projects].sort((a, b) => String(a.created).localeCompare(String(b.created))), me = all.find((p) => p.id === id);
+    if (!me) return [];
+    if (me.batch) return all.filter((p) => p.batch === me.batch);
+    const i = all.indexOf(me), near = (a, b) => !a.batch && !b.batch && Math.abs(Date.parse(a.created) - Date.parse(b.created)) < 4000;
+    let lo = i, hi = i; while (lo > 0 && near(all[lo - 1], all[lo])) lo--; while (hi < all.length - 1 && near(all[hi], all[hi + 1])) hi++;
+    return all.slice(lo, hi + 1);
+  }
+  function renderBatch(home) {
+    const bar = $("#batch"), off = () => { bar.classList.add("hidden"); $("#editor").classList.remove("has-batch"); };
+    if (!pid || !home) return off();
+    const group = siblings(home, pid), q = home.queue || { running: null, waiting: [] };
+    if (group.length < 2) return off();
+    const state = (p) => (q.running === p.id || p.status === "working" ? ["now", "being edited"] : q.waiting.includes(p.id) ? ["wait", "waiting"] : p.status === "error" ? ["bad", "stopped"] : p.edit ? ["ready", p.exports ? "ready" : "edited"] : ["wait", "not edited yet"]);
+    const ready = group.filter((p) => state(p)[0] === "ready").length;
+    bar.replaceChildren(h("span", { class: "lead" }, `${group.length} videos · ${ready} ready`), ...group.map((p, i) => { const [cls, word] = state(p);
+      return h("button", { type: "button", class: `${cls}${p.id === pid ? " on" : ""}`, title: `${p.name}: ${word}. Click to open it.`, onclick: () => { if (p.id !== pid) openProject(p.id); } }, h("span", { class: "nm" }, `${i + 1}. ${p.name}`), h("span", { class: "st" }, word)); }));
+    bar.classList.remove("hidden"); $("#editor").classList.add("has-batch");
+    const on = bar.querySelector(".on"); if (on && on.scrollIntoView) on.scrollIntoView({ block: "nearest", inline: "nearest" });
+    return group.some((p) => ["now", "wait"].includes(state(p)[0]) && (q.running === p.id || q.waiting.includes(p.id) || p.status === "working"));
+  }
+  let batchTimer = null;
+  /** Keep the strip right while this video is open: at once, then every few seconds for as long as one of its videos is still to come. */
+  async function refreshBatch() {
+    clearTimeout(batchTimer); const id = pid; if (!id) return renderBatch(null);
+    let home; try { home = await api("/api/home"); } catch { return; }
+    if (pid !== id) return;
+    const more = renderBatch(home);
+    if ((home.queue.running || home.queue.waiting.length)) watchLine();
+    if (more) batchTimer = setTimeout(refreshBatch, 3000);
+  }
+
+  // ---- the line of videos waiting to be edited: say when the next one starts and how it all ended.
+  // It follows whatever is in the line (not only what this page started), so a reload or a second window keeps up.
+  let lineWatch = null;
+  function watchLine(ids = []) {
+    if (lineWatch) { for (const id of ids) lineWatch.seen.add(id); return; }
+    const w = { seen: new Set(ids), running: null, pending: null, timer: null }; lineWatch = w;
+    const tick = async () => {
+      let home; try { home = await api("/api/home"); } catch { return; }
+      if (lineWatch !== w) return;
+      const q = home.queue || { running: null, waiting: [] }, name = (id) => (home.projects.find((p) => p.id === id) || {}).name || "a video";
+      for (const id of [q.running, ...q.waiting]) if (id) w.seen.add(id);
+      if (!$("#home").classList.contains("hidden")) renderRecent(home); else renderBatch(home);
+      if (q.running && q.running !== w.running) {
+        const first = w.running === null; w.running = q.running;
+        if (!first && pid !== q.running) { const id = q.running; w.pending = () => toast(`Next video is being edited now: ${name(id)}.${q.waiting.length ? ` ${q.waiting.length} more waiting.` : ""}`, false, { label: "Watch it", run: () => openProject(id) }); }
+      }
+      if (!q.running && !q.waiting.length) {
+        clearInterval(w.timer); lineWatch = null;
+        const mine = home.projects.filter((p) => w.seen.has(p.id)), n = mine.length; if (n < 2) return;
+        const bad = mine.filter((p) => p.status === "error").length, never = mine.filter((p) => p.status !== "error" && !p.edit).length, ready = n - bad - never;
+        const parts = [`${ready} of ${n} videos are ready.`, bad ? `${bad} stopped with a problem: open ${bad > 1 ? "them" : "it"} on the start screen to see why.` : "", never ? `${never} ${never > 1 ? "have" : "has"} not been edited yet: open ${never > 1 ? "one" : "it"} to start it.` : ""].filter(Boolean);
+        const say = () => toast(ready === n ? `All ${n} videos are ready. They are on the start screen.` : parts.join(" "), bad > 0, pid ? { label: "Start screen", run: goHome } : null);
+        if (toastBusy()) setTimeout(say, 4200); else say();
+        return;
+      }
+      if (w.pending && !toastBusy()) { const say = w.pending; w.pending = null; say(); }
+    };
+    w.timer = setInterval(tick, 3000);
   }
 
   // =====================================================================================================
@@ -209,12 +321,12 @@
   const V = { live: false, replay: false, done: new Set(), active: null, shown: null, showCuts: false, mode: "edit", checksShown: 0, folds: new Set() };
   const atomEls = new Map();
   const fpsNum = () => (S && S.fps ? S.fps[0] / S.fps[1] : 25);
-  const act = (fn) => { chain = chain.then(fn).catch((e) => console.error(e)); };
+  const act = (fn) => { const mine = epoch; chain = chain.then(() => (mine === epoch ? fn() : undefined)).catch((e) => console.error(e)); };
   /** Send a change to the engine. Resolves true when it was taken, false (with the reason shown) when it was not. */
   const decide = (patch) => api(`/api/projects/${enc(pid)}/decide`, { method: "POST", body: patch }).then(() => true, (e) => { toast(e.message, true); return false; });
 
   function openProject(id) {
-    pid = id; S = null; chain = Promise.resolve(); relistens = 0; $("#toast").classList.add("hidden");
+    epoch++; pid = id; S = null; chain = Promise.resolve(); relistens = 0; $("#toast").classList.add("hidden"); refreshBatch();
     Object.assign(V, { live: false, replay: false, adding: false, ended: false, done: new Set(), active: null, shown: null, showCuts: false, mode: "edit", checksShown: 0, folds: new Set() });
     $("#home").classList.add("hidden"); $("#editor").classList.remove("hidden");
     if (!tl) { tl = new EdithTimeline($("#tl")); tl.onSeek = seek; tl.onCut = toggleCut; tl.onMove = movePart; tl.onTrim = trimPart; tl.onShot = moveShot; tl.onSelect = renderTools; tl.onEdit = editCaption; tl.onTitle = moveTitle; tl.onEditTitle = editTitle; }
@@ -236,7 +348,7 @@
     };
   }
   function goHome() {
-    clearTimeout(relisten); relistens = 0; if (es) es.close(); es = null; video.pause(); S = null; pid = null; $("#toast").classList.add("hidden"); shutCapEdit();
+    epoch++; clearTimeout(relisten); clearTimeout(batchTimer); $("#batch").classList.add("hidden"); $("#editor").classList.remove("has-batch"); relistens = 0; if (es) es.close(); es = null; video.pause(); S = null; pid = null; $("#toast").classList.add("hidden"); shutCapEdit();
     $("#editor").classList.add("hidden"); $("#home").classList.remove("hidden"); loadHome();
   }
 
@@ -245,6 +357,7 @@
     if (!S) return;
     Object.assign(S, e.set || {});
     switch (e.type) {
+      case "queue": renderTop(); break;
       case "start":
         V.live = true; V.done = new Set(); V.shown = new Set(); V.active = null; V.checksShown = 0; V.showCuts = false; atomEls.clear();
         tl.set({ total: 0, peaks: null, edit: null, captions: [], sound: null, strip: null }); Object.assign(tl.v, { k: 0, rawIn: 0, wave: 0, marked: new Set(), caps: 0, play: null, scan: null });
@@ -286,7 +399,9 @@
     // the first time an edited video is opened in this browser, the tools guide comes up by itself, once
     if (S.edit && !S.running) { try { if (!localStorage.getItem("edith-guide-seen")) $("#guide").classList.remove("hidden"); } catch {} }
     tl.fit(); loadStrip(); renderAll(); updateStage();
-    if (!S.running && !S.atoms.length && S.project.sources.length && !S.error) api(`/api/projects/${enc(pid)}/run`, { method: "POST" }).catch((e) => toast(e.message, true));
+    // not edited yet: it joins the line (it starts at once when nothing else is being edited)
+    if (!S.running && !S.queued && !S.atoms.length && S.project.sources.length && !S.error) api("/api/queue", { method: "POST", body: { ids: [pid] } }).catch((e) => toast(e.message, true));
+    else if (!S.running && !S.queued && !S.atoms.length && S.error) { const id = pid; setTimeout(() => { if (pid === id) toast(S.error, true, { label: "Try again", run: () => api("/api/queue", { method: "POST", body: { ids: [id] } }).catch((e) => toast(e.message, true)) }); }, 400); }
   }
   function loadStrip() {
     if (!S.filmstrip) return;
@@ -301,6 +416,7 @@
     const t = $("#title"); t.replaceChildren();
     if (!S) return;
     t.append(h("b", {}, S.project.name), " · 9:16");
+    if (S.queued && !S.running) t.append(" · ", h("span", { class: "lime" }, S.queued === 1 ? "waiting, next in line" : `waiting, ${S.queued} in line`));
     if (S.total) {
       t.append(` · raw ${clock(S.total)}`);
       if (S.edit) { const shown = S.total - (S.total - S.edit.duration) * tl.v.k; t.append(" → edit ", h("span", { class: "lime" }, clock(shown))); }

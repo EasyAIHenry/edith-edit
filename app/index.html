@@ -29,7 +29,7 @@
     <div id="drop" class="drop" tabindex="0" role="button" aria-label="Drop your clips here or choose files">
       <div class="drop-icon" aria-hidden="true"><svg viewBox="0 0 48 48" width="44" height="44"><path d="M24 32V10m0 0-8 8m8-8 8 8M9 30v6a3 3 0 0 0 3 3h24a3 3 0 0 0 3-3v-6" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
       <div class="drop-title">Drop your clips here</div>
-      <div class="drop-sub">or <button id="choose" class="link" type="button">choose files</button>. <span id="drop-how">One take or many. MP4 or MOV.</span></div>
+      <div class="drop-sub">or <button id="choose" class="link" type="button">choose files</button>. <span id="drop-how">One clip or several. MP4 or MOV.</span></div>
       <input id="file-input" type="file" accept="video/*,.mp4,.mov,.m4v,.mkv,.avi,.mts,.webm" multiple hidden>
     </div>
 
@@ -54,7 +54,14 @@
 
     <form id="setup" class="setup hidden" autocomplete="off">
       <div id="clips" class="clips"></div>
-      <div class="field">
+      <div class="field hidden" id="many-field">
+        <label>You picked more than one clip. What are they?</label>
+        <div class="seg" id="many">
+          <button type="button" data-v="each" class="on"><b>Separate videos</b><span>Each clip becomes its own edited video.</span></button>
+          <button type="button" data-v="one"><b>Takes of one video</b><span>All clips are joined into one video, in the order they were filmed.</span></button>
+        </div>
+      </div>
+      <div class="field" id="pname-field">
         <label for="pname">Name this video</label>
         <input id="pname" type="text" maxlength="80" placeholder="My video">
       </div>
@@ -136,6 +143,7 @@
     </aside>
   </main>
 
+  <nav id="batch" class="batch hidden" aria-label="The videos you started together"></nav>
   <section id="timeline" aria-label="Timeline">
     <div class="tl-bar">
       <div class="tl-tools">
