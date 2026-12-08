@@ -6,12 +6,15 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { run, exists, safeName, inside, readJson } from "./util.mjs";
-import { PROJECTS_DIR, DEFAULTS, VIDEO_EXT, listProjects, createProject, loadProject, saveProject, addFootage, footageWriteStream, soundAndLook, P } from "./project.mjs";
+import { PROJECTS_DIR, DEFAULTS, VIDEO_EXT, listProjects, createProject, loadProject, saveProject, addFootage, footageWriteStream, soundAndLook, P, removeEmptyProject, readDecisions } from "./project.mjs";
+import { plan as planRequest } from "./assistant.mjs";
 import { Session, AUDIO_EXT } from "./pipeline.mjs";
 import { saveLook, listLooks, MAX_LOOK_BYTES } from "./looks.mjs";
 import { findWhisper } from "./whisper.mjs";
 import { findBrowser } from "./capframes.mjs";
-import { FFMPEG, FFPROBE } from "./media.mjs";
+import { FFMPEG, FFPROBE, readEffect } from "./media.mjs";
+import { libraryList, makeSound, isLibrary } from "./sfxlib.mjs";
+import { stereoWav } from "./sound.mjs";
 import { startAgentDoor, AGENT_DIR } from "./agent.mjs";
 
 const APP = path.join(path.dirname(fileURLToPath(import.meta.url)), "../app");
@@ -57,6 +60,44 @@ const TYPES = { ".webmanifest": "application/manifest+json", ".html": "text/html
 
 // keyed by the real folder name, so two spellings of one project can never start two runs on it
 const session = (id) => { const project = loadProject(id); if (!sessions.has(project.id)) sessions.set(project.id, new Session(project)); return sessions.get(project.id); };
+// ---- several videos at once: they are EDITED one after another (two edits at once would fight over the processor and
+// both be slow). An export you start by hand, or "Add footage", may still run beside the line. The videos still waiting
+// are written to a small file, so a restart does not forget them; the one that was being edited is not started again by
+// itself (if it was what stopped the app, it must not do so on every start): it shows "not edited yet" and starts when opened.
+const LINE_FILE = path.join(PROJECTS_DIR, ".edith-line.json");
+const STUCK_MS = 20 * 60 * 1000;                      // a run that says nothing for this long has hung: its tools are stopped
+const line = { waiting: [], running: null, seen: new Map() };
+const lineInfo = () => ({ running: line.running, waiting: [...line.waiting] });
+const saveLine = () => { try { fs.mkdirSync(PROJECTS_DIR, { recursive: true }); fs.writeFileSync(LINE_FILE, JSON.stringify({ waiting: line.waiting })); } catch {} };
+const tellLine = () => line.waiting.forEach((w, i) => { const x = sessions.get(w); if (x) x.send("queue", { queued: i + 1 }); });
+async function nextInLine() {
+  if (line.running) return;
+  while (line.waiting.length) {
+    const id = line.waiting.shift(); saveLine(); let s;
+    try { s = session(id); } catch { const x = sessions.get(id); if (x) x.send("queue", { queued: 0 }); continue; }   // the folder was removed while it waited
+    s.send("queue", { queued: 0 });
+    // already being edited, or edited since it joined the line (by another way in): it does not go twice
+    if (s.running || s.exporting || (s.runs || 0) !== (line.seen.get(id) ?? 0)) { line.seen.delete(id); continue; }
+    line.seen.delete(id); line.running = s.project.id; tellLine();
+    let last = Date.now(); const beat = () => { last = Date.now(); }; s.on("event", beat);
+    const watch = setInterval(() => { if (Date.now() - last > STUCK_MS) { last = Date.now(); console.error("A video in the line went quiet for too long; stopping its tools:", id); s.killJobs(); } }, 15000);
+    try { s.project = Object.assign(s.project, loadProject(s.project.id), { dir: s.project.dir }); await s.run(); await Promise.resolve(s.proxyDone).catch(() => {}); }
+    catch (e) { console.error("A video in the line stopped:", e.message); }
+    finally { clearInterval(watch); s.off("event", beat); line.running = null; }
+  }
+}
+/** Put these projects in the line (those already running or waiting are left as they are). Returns who runs and who waits. */
+function joinLine(ids) {
+  for (const raw of ids) {
+    let s; try { s = session(String(raw)); } catch { continue; }
+    const id = s.project.id;
+    if (s.running || s.exporting || line.running === id || line.waiting.includes(id)) continue;
+    line.waiting.push(id); line.seen.set(id, s.runs || 0); s.send("queue", { queued: line.waiting.length });        // its place in the line (1 = next); 0 once it starts
+  }
+  saveLine(); nextInLine();
+  return lineInfo();
+}
+const libWav = new Map();      // library sounds as WAV bytes, made once
 const json = (res, code, body) => { res.writeHead(code, { "Content-Type": "application/json", "Cache-Control": "no-store" }); res.end(JSON.stringify(body)); };
 const readBody = (req, max = 2e6) => new Promise((resolve, reject) => {
   const chunks = []; let n = 0;
@@ -114,19 +155,29 @@ async function api(req, res, url) {
   const parts = url.pathname.split("/").filter(Boolean).map(decodeURIComponent);    // ["api", "projects", id, action]
   if (req.method === "GET" && url.pathname === "/api/home") {
     const w = findWhisper();
-    return json(res, 200, { projects: listProjects(), folder: PROJECTS_DIR, defaults: DEFAULTS, remote: !!req.edithRemote, demo: demoInfo(), waitlist: WAITLIST, feedback: FEEDBACK, community: COMMUNITY,
+    // "working" on disk is only true while a run is alive here: after a crash or a restart it would say "being edited" for ever
+    const live = (p) => { const x = sessions.get(p.id); return !!x && (x.running || x.exporting); };
+    return json(res, 200, { projects: listProjects().map((p) => (p.status === "working" && !live(p) ? { ...p, status: p.edit ? "ready" : "new" } : p)), folder: PROJECTS_DIR, defaults: DEFAULTS, remote: !!req.edithRemote, demo: demoInfo(), waitlist: WAITLIST, feedback: FEEDBACK, community: COMMUNITY, queue: lineInfo(),
       tools: { ffmpeg: !!FFMPEG && !!FFPROBE, speech: w.ok, speechModel: w.model ? path.basename(w.model) : null, captionRenderer: !!findBrowser() } });
   }
   const onThisMac = () => json(res, 400, { error: "That opens a window on the Mac the app runs on. From here, drag your clips into the page instead." });
   if (req.method === "GET" && url.pathname === "/api/connect") return json(res, 200, connectInfo());
   if (req.method === "POST" && url.pathname === "/api/pick") return req.edithRemote ? onThisMac() : json(res, 200, { paths: await pickFiles() });
+  if (req.method === "GET" && url.pathname === "/api/queue") return json(res, 200, lineInfo());
+  if (req.method === "POST" && url.pathname === "/api/queue") {                      // start these videos, one after another
+    const body = await readBody(req), ids = Array.isArray(body.ids) ? body.ids.filter((x) => typeof x === "string").slice(0, 50) : [];
+    if (!ids.length) return json(res, 400, { error: "No video to start." });
+    return json(res, 200, { ok: true, ...joinLine(ids) });
+  }
   if (req.method === "POST" && url.pathname === "/api/projects") {
     const body = await readBody(req);
     const project = createProject({ name: body.name, options: cleanOptions(body.options) });
+    if (typeof body.batch === "string" && /^[a-z0-9]{6,20}$/.test(body.batch)) project.batch = body.batch;      // videos started together know each other
     const problems = [];
     // a file can be named by its path only from this computer; over the private link clips are dragged in (copied), never pulled by path
     for (const p of req.edithRemote ? [] : body.paths || []) { try { await addFootage(project, String(p), body.copy ? "copy" : "auto"); } catch (e) { problems.push(e.message); } }
     saveProject(project);
+    if ((body.paths || []).length && !req.edithRemote && !project.sources.length) { removeEmptyProject(project.id); return json(res, 400, { error: problems[0] || "That clip could not be used." }); }
     return json(res, 200, { id: project.id, problems });
   }
   if (req.method === "GET" && url.pathname === "/api/looks") return json(res, 200, { looks: listLooks() });
@@ -138,8 +189,25 @@ async function api(req, res, url) {
     try { return json(res, 200, saveLook(url.searchParams.get("name") || "", Buffer.concat(chunks))); }
     catch (e) { return json(res, 400, { error: e.message }); }
   }
+  // the sound effects library: the list, and each sound as a WAV to listen to (made here, the same every time)
+  if (req.method === "GET" && url.pathname === "/api/sfx") return json(res, 200, { sounds: libraryList() });
+  if (req.method === "GET" && parts[1] === "sfx" && parts[2] && !parts[3]) {
+    const sid = parts[2].replace(/\.wav$/, "");
+    if (!isLibrary(sid)) return json(res, 404, { error: "Not found." });
+    const body = libWav.get(sid) || libWav.set(sid, stereoWav(makeSound(sid))).get(sid);
+    res.writeHead(200, { "Content-Type": "audio/wav", "Content-Length": body.length, "Cache-Control": "private, max-age=86400" }); return res.end(body);
+  }
   if (parts[1] !== "projects" || !parts[2]) return json(res, 404, { error: "Not found." });
   const id = parts[2], action = parts[3] || "";
+
+  // a start that failed before any clip got in: the empty project it left is taken away again (never one with footage or an edit)
+  if (req.method === "DELETE" && !action) {
+    const x = sessions.get(id);
+    if (x && (x.running || x.exporting || line.running === id || line.waiting.includes(id))) return json(res, 409, { error: "That video is in use." });
+    let gone = false; try { gone = removeEmptyProject(id); } catch { return json(res, 404, { error: "Not found." }); }
+    if (gone && x) { x.stop(); sessions.delete(id); }
+    return gone ? json(res, 200, { ok: true }) : json(res, 400, { error: "That video has footage in it, so it is kept." });
+  }
 
   if (req.method === "PUT" && action === "footage") {                                // a clip dragged into the window
     const open = () => (sessions.has(id) ? sessions.get(id) : null);
@@ -163,6 +231,12 @@ async function api(req, res, url) {
     const entry = { name, path: dest, original: null, stored: "copied" }, live = open() ? open().project : loadProject(id);
     live.sources.push(entry); saveProject(live);
     return json(res, 200, { name });
+  }
+  if (req.method === "GET" && action === "sfx-file") {                               // one of the user's own effects, as WAV, for the preview
+    const project = loadProject(id), name = url.searchParams.get("name") || "", file = P(project.dir, "sfx", safeName(name, "x"));
+    if (safeName(name, "x") !== name || !AUDIO_EXT.has(path.extname(file).toLowerCase()) || !inside(project.dir, file) || !exists(file)) return json(res, 404, { error: "Not found." });
+    try { const body = stereoWav(await readEffect(file)); res.writeHead(200, { "Content-Type": "audio/wav", "Content-Length": body.length, "Cache-Control": "no-store" }); return res.end(body); }
+    catch { return json(res, 400, { error: `${name} could not be read.` }); }
   }
   if (req.method === "PUT" && action === "sound") {                                  // a music or sound-effect file of the user's own
     const project = loadProject(id), kind = url.searchParams.get("kind") === "sfx" ? "sfx" : "music";
@@ -196,6 +270,7 @@ async function api(req, res, url) {
   if (req.method === "POST" && action === "extend") {                                // listen to the clips that were just added and put them in the edit
     if (s.running || s.exporting) return busy();
     if (!s.project.sources.some((x) => x.offset == null)) return json(res, 400, { error: "There is no new clip to add." });
+    if (!s.s.atoms.length) return json(res, 200, { ok: true, ...joinLine([s.project.id]) });        // nothing edited yet: this is a first edit, so it takes its place in the line
     s.extend().catch((e) => s.send("note", {}, { text: e.message, bad: true }));
     return json(res, 200, { ok: true });
   }
@@ -245,7 +320,7 @@ async function api(req, res, url) {
     req.on("close", () => { clearInterval(beat); s.off("event", on); });
     return;
   }
-  if (req.method === "POST" && action === "run") { if (s.running || s.exporting) return json(res, 409, { error: "Still working on the last one." }); s.project = Object.assign(s.project, loadProject(id), { dir: s.project.dir }); s.run(); return json(res, 200, { ok: true }); }
+  if (req.method === "POST" && action === "run") { if (s.running || s.exporting) return json(res, 409, { error: "Still working on the last one." }); return json(res, 200, { ok: true, ...joinLine([s.project.id]) }); }
   if (req.method === "POST" && action === "decide") {
     const body = await readBody(req);
     if (body.options) body.options = cleanOptions(body.options);
@@ -253,6 +328,38 @@ async function api(req, res, url) {
     return r && r.ok === false ? json(res, 400, { error: r.error || "That change could not be made." }) : json(res, 200, { ok: true, ...(r && r.again ? { again: r.again } : {}), ...(r && r.made ? { made: r.made } : {}) });
   }
   if (req.method === "POST" && action === "undo") return json(res, 200, { ok: s.undo() });
+  // ---- the chat box: a request in plain words. The built-in helper decides what it means; the change is made the usual way.
+  if (req.method === "POST" && action === "ask") {
+    const body = await readBody(req), d = readDecisions(s.project), o = s.options();
+    // "my last video": the other video that was finished most recently (by the time of its export, not of its making), and
+    // never one made together with this one (in a batch each would copy the next, which copies nothing)
+    const lastLook = () => {
+      let best = null;
+      for (const p of listProjects()) {
+        if (p.id === s.project.id || !p.exports || (s.project.batch && p.batch === s.project.batch)) continue;
+        try {
+          const x = loadProject(p.id), when = Date.parse(((x.exports || []).at(-1) || {}).at || x.created || 0) || 0;
+          if (x.id === s.project.id || (best && when <= best.when)) continue;
+          const xd = readDecisions(x), xo = { ...DEFAULTS, ...x.options, ...xd.options };
+          best = { when, name: x.name || p.id, captionStyle: xo.captionStyle, captions: xo.captions, custom: xd.captionStyleCustom || null };
+        } catch {}
+      }
+      return best;
+    };
+    const queued = line.waiting.includes(s.project.id), upToDate = s.s.export && s.s.export.status === "done";
+    const r = planRequest(typeof body.text === "string" ? body.text : "", { words: s.s.words, kept: s.keptWords(d), sparkle: (d.sparkle || []).filter((wi) => s.s.words[wi]), options: o, custom: d.captionStyleCustom || null,
+      lastLook: lastLook(), hasMusic: !!(s.s.sound && s.s.sound.music), busy: s.running || s.exporting, edited: !!s.s.edit,
+      stage: queued ? "waiting" : s.running ? "working" : null, exported: upToDate, lastDid: !!s.chatDid });
+    let reply = r.reply, did = false;
+    if (r.patch) {
+      if (r.patch.options) r.patch.options = cleanOptions(r.patch.options);
+      const done = s.decide(r.patch);
+      if (done && done.ok === false) reply = done.error || "That could not be done."; else if (done && done.same) reply = "It is already like that."; else did = true;
+    } else if (r.action === "undo") { did = s.undo(); if (!did) reply = "There is nothing to undo."; }
+    else if (r.action === "export") { if (s.running || s.exporting) reply = "I am already working on it."; else { s.export().catch((e) => s.fail(e)); did = true; } }
+    s.chatDid = did && r.action !== "undo";                 // "I don't like it" takes back only what the chat itself just changed
+    return json(res, 200, { reply, did, suggest: r.suggest || [] });
+  }
   if (req.method === "POST" && action === "export") { if (s.running || s.exporting) return json(res, 409, { error: "Still working on the last one." }); s.export().catch((e) => s.fail(e)); return json(res, 200, { ok: true }); }
   if (req.method === "POST" && action === "reveal") {
     if (req.edithRemote) return json(res, 400, { error: `It is in the project folder on the Mac the app runs on: ${s.project.dir}` });
@@ -346,6 +453,8 @@ const server = http.createServer(handler);
 server.requestTimeout = 0; server.headersTimeout = 60000;
 
 server.listen(PORT, "127.0.0.1", () => {
+  // videos that were still waiting when the app last stopped take their place in the line again
+  try { const was = JSON.parse(fs.readFileSync(LINE_FILE, "utf8")).waiting; if (Array.isArray(was) && was.length) { const q = joinLine(was.filter((x) => typeof x === "string").slice(0, 50)); if (q.running || q.waiting.length) console.log(`Carrying on with ${q.waiting.length + (q.running ? 1 : 0)} video(s) that were waiting.`); } } catch {}
   const url = `http://127.0.0.1:${PORT}/`;
   console.log(`Edith edit is running. Open ${url}`);
   console.log(`Projects are kept in ${PROJECTS_DIR}`);

@@ -130,10 +130,11 @@
         if (hit && hit.kind === "trim") { this.select({ kind: "part", i: hit.i }); this.grab = { kind: "trim", i: hit.i, side: hit.side, x0: x, x, on: false }; return; }
         if (hit && hit.kind === "broll") { this.select({ kind: "broll", id: hit.id }); this.grab = { kind: "broll", id: hit.id, edge: hit.edge, x0: x, x, on: false }; return; }
         if (hit && hit.kind === "title") { this.select({ kind: "title", id: hit.id }); this.grab = { kind: "title", id: hit.id, edge: hit.edge, x0: x, x, on: false }; return; }
+        if (hit && hit.kind === "sound") { this.select({ kind: "sound", id: hit.id }); this.grab = { kind: "sound", id: hit.id, edge: "m", x0: x, x, on: false }; return; }
         // a kept part: a click selects it and jumps there, a drag moves it
         if (hit && hit.kind === "part") { this.select({ kind: "part", i: hit.i }); this.grab = { kind: "part", i: hit.i, x0: x, x, on: false, drop: hit.i }; }
         else if (hit && (hit.kind === "cap" || hit.kind === "voice")) this.select(hit);       // a caption, or the voice of a part: selected on its own
-        else if (this.sel && this.inRow(y, "t", "b", "v", "c", "a")) this.select(null);
+        else if (this.sel && this.inRow(y, "t", "b", "v", "c", "a", "s")) this.select(null);
         drag = true; if (this.onSeek) this.onSeek(this.rawAt(this.scroll + (x - HEAD) / this.pps));
       });
       cv.addEventListener("dblclick", (e) => {                 // a caption: type new words for it
@@ -158,6 +159,7 @@
             : k === "trim" ? "Drag this edge to trim the part, or to open it up again."
             : k === "broll" ? (hit.edge === "m" ? "Drag to move this shot. Drag an edge to make it longer or shorter." : "Drag to make this shot longer or shorter.")
             : k === "title" ? (hit.edge === "m" ? "Double-click to change this text. Drag to move it. Drag an edge to make it show longer or shorter." : "Drag to make this text show longer or shorter.")
+            : k === "sound" ? "Drag to move this sound. Delete removes it."
             : k === "part" ? "Click to select. Drag to move this part. Drag an edge to trim it."
             : k === "cap" ? "Double-click to change the words. Click to select; Delete removes this caption. The picture and the voice stay."
             : k === "voice" ? "Click to select the voice of this part. Delete switches it off; the picture stays." : "";
@@ -173,6 +175,7 @@
         else if (Math.abs(by) < 0.02) return;
         else if (g.kind === "trim" && this.onTrim) this.onTrim(g.i, g.side, by);
         else if (g.kind === "broll" && this.onShot) this.onShot(g.id, g.edge, by);
+        else if (g.kind === "sound" && this.onSound) this.onSound(g.id, by);
         else if (g.kind === "title" && this.onTitle) this.onTitle(g.id, g.edge, by);
       });
       window.addEventListener("keydown", (e) => { if (e.key === "Escape") { if (this.grab) this.grab = null; else if (this.sel) this.select(null); this.touch(); } });
@@ -216,6 +219,11 @@
           const wide = x1 - x0 > 18;
           return { kind: "broll", id: b.id, edge: this.onShot && wide && x - x0 < 6 ? "l" : this.onShot && wide && x1 - x < 6 ? "r" : "m" };
         }
+        return null;
+      }
+      if (this.inRow(y, "s")) {                               // a sound effect placed by hand (where it was drawn)
+        const boxes = this.soundBoxes || [];
+        for (let k = boxes.length - 1; k >= 0; k--) if (x >= boxes[k].x0 - 3 && x <= boxes[k].x1 + 3) return { kind: "sound", id: boxes[k].id, edge: "m" };
         return null;
       }
       if (this.inRow(y, "c")) {                               // a caption
@@ -411,6 +419,7 @@
       });
       // S1: the music bed as one long bar, the effects as small marks where they land
       const snd = d.sound, Ss = this.trackY("s");
+      this.soundBoxes = [];
       if (snd && d.edit) {
         const fpsS = d.fps || 25, endRaw = this.editToRaw(Math.max(0, d.edit.duration - 0.001));
         if (snd.music && v.music > 0) {
@@ -424,13 +433,34 @@
             if (x1 - x0 > 120) { ctx.font = `700 9.5px ${UI}`; ctx.textBaseline = "middle"; ctx.textAlign = "left"; const name = String(snd.music).replace(/\.[^.]+$/, ""); const tw = Math.min(ctx.measureText(name).width + 10, x1 - x0 - 8); ctx.fillStyle = C.row; rr(ctx, x0 + 4, Ss.y + 5, tw, Ss.h - 10, 3); ctx.fill(); ctx.fillStyle = C.music; ctx.fillText(name, x0 + 9, Ss.y + Ss.h / 2 + 0.5, tw - 8); }
           }
         }
+        const boxes = [];
         (snd.cues || []).forEach((c, i) => {
           if (i >= v.fx || c.t > d.edit.duration) return;
+          if (c.placed) {                                       // placed by hand: a mark where it lands, and its name
+            const g = this.grab && this.grab.on && this.grab.kind === "sound" && this.grab.id === c.id ? this.grab.x - this.grab.x0 : 0;
+            // a bar as long as the sound, with a white tick where it lands (a riser's tick is at its end)
+            const end = Math.min(d.edit.duration - 0.001, c.t + (c.len || 1));
+            const xs = this.x(this.editToRaw(c.t + 0.0005)) + g, xe = Math.max(xs + 6, this.x(this.editToRaw(end)) + g), xh = this.x(this.editToRaw(c.hit + 0.0005)) + g;
+            if (xe < HEAD || xs > right) return;
+            ctx.font = `700 9.5px ${UI}`; ctx.textBaseline = "middle"; ctx.textAlign = "left";
+            const name = String(c.name || ""), y0 = Ss.y + 3, hh = Ss.h - 6, sel = this.sel && this.sel.kind === "sound" && this.sel.id === c.id;
+            const col = c.kind === "riser" ? C.pop : c.kind === "impact" ? C.dead : /whoosh|swipe/.test(c.kind) ? C.whoosh : /^(sparkle|twinkle|magic|ding|notify)$/.test(c.kind) ? C.title : C.broll;
+            ctx.fillStyle = hexA(col, sel ? 0.95 : 0.75); rr(ctx, xs, y0, xe - xs, hh, 4); ctx.fill();
+            ctx.fillStyle = "#fff"; ctx.fillRect(Math.min(xe - 2, Math.max(xs, xh - 1)), y0, 2, hh);
+            const tw = ctx.measureText(name).width;
+            if (xe - xs > tw + 10) { ctx.fillStyle = "#101216"; ctx.fillText(name, xs + 5, y0 + hh / 2 + 0.5, xe - xs - 8); }
+            else { ctx.fillStyle = col; ctx.fillText(name, xe + 4, y0 + hh / 2 + 0.5); }        // too short for its name: the name sits after it
+            if (sel) { ctx.strokeStyle = "#fff"; ctx.lineWidth = 2; rr(ctx, xs - 1, y0 - 1, xe - xs + 2, hh + 2, 5); ctx.stroke(); }
+            boxes.push({ id: c.id, x0: xs, x1: xe });
+            return;
+          }
           const x = this.x(this.editToRaw(c.t + 0.0005)); if (x < HEAD || x > right) return;
           const cy = Ss.y + Ss.h / 2, r = 5.5;
+          if (c.spark || c.kind === "sparkle") { ctx.fillStyle = C.title; ctx.beginPath(); for (let k = 0; k < 8; k++) { const q = k % 2 ? r * 0.38 : r * 1.5, a = (k * Math.PI) / 4 - Math.PI / 2; ctx.lineTo(x + Math.cos(a) * q, cy + Math.sin(a) * q); } ctx.closePath(); ctx.fill(); return; }   // a sparkle: a little star
           ctx.fillStyle = c.kind === "pop" ? C.pop : C.whoosh; ctx.beginPath(); ctx.moveTo(x, cy - r); ctx.lineTo(x + r, cy); ctx.lineTo(x, cy + r); ctx.lineTo(x - r, cy); ctx.closePath(); ctx.fill();
           ctx.strokeStyle = C.row; ctx.lineWidth = 1.5; ctx.stroke();
         });
+        this.soundBoxes = boxes;
         void fpsS; void endRaw;
       }
       // end of the edit, reading line, playhead

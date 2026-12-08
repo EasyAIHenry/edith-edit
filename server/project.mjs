@@ -3,13 +3,14 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { run, safeName, inside, readJson, writeJson, writeText, ymd, exists } from "./util.mjs";
+import { isSoundKey } from "./sfxlib.mjs";
 
 export const PROJECTS_DIR = path.resolve(process.env.EDITH_PROJECTS_DIR || path.join(os.homedir(), "Movies", "Edith edit"));
 export const FOLDERS = { footage: "00 Footage", audio: "01 Audio", transcript: "02 Transcript", edit: "03 Edit", previews: "04 Previews", exports: "05 Exports", styles: "06 Styles", music: "07 Music", sfx: "08 Sound effects", broll: "09 B-roll" };
 export const VIDEO_EXT = new Set([".mp4", ".mov", ".m4v", ".mkv", ".avi", ".mts", ".webm"]);
 
 export const DEFAULTS = { pacing: "tight", captionStyle: "lime-pop", punchIn: true, names: "", script: "", goal: "", captions: true,
-  colour: "auto", look: "", voiceClean: true, music: "", musicLevel: 0, sfx: "off", retakes: "careful",
+  colour: "auto", look: "", voiceClean: true, music: "", musicLevel: 0, sfx: "off", sparkleSound: "", retakes: "careful",
   exportSize: "1080", exportFps: "auto", exportQuality: "standard" };
 /** The export choices as numbers. Only these values exist; anything else falls back to the usual 1080 x 1920. */
 export function exportShape(o = {}) {
@@ -75,6 +76,8 @@ Only \`03 Edit/decisions.json\`. It is small and safe to edit:
 - \`titles\` (text on screen): a list of \`{ "id": "t1", "text": "How I edit", "at": 0.4, "dur": 3, "style": "big" }\`. \`at\` is the
   moment of the footage, in seconds, the text appears on; \`dur\` is how long it shows; \`style\` is \`big\`, \`label\`,
   \`action\` or \`note\`. One text shows at a time; 80 characters and 30 texts at most.
+- \`sparkle\`: the numbers of the heard words (their place in the \`words\` list of \`02 Transcript/lines.json\`) that get
+  a burst of stars on the picture and a soft chime. 60 at most.
 - \`broll\` (shots laid over the voice): a list of \`{ "id": "b1", "file": "name.mp4", "at": 12.4, "dur": 3, "from": 0 }\`.
   \`file\` is a clip the user added with "Add b-roll" (it is in \`09 B-roll\`); \`at\` is the moment of the footage, in
   seconds, the shot starts on; \`dur\` is how long it shows; \`from\` is where in the b-roll clip it starts. Picture only.
@@ -107,7 +110,7 @@ export function listProjects() {
   if (!exists(PROJECTS_DIR)) return [];
   return fs.readdirSync(PROJECTS_DIR, { withFileTypes: true })
     .filter((d) => d.isDirectory() && exists(path.join(PROJECTS_DIR, d.name, "project.json")))
-    .map((d) => { const p = readJson(path.join(PROJECTS_DIR, d.name, "project.json"), {}); return { id: d.name, name: p.name || d.name, created: p.created, status: p.status, duration: p.total, edit: p.editDuration, exports: (p.exports || []).length }; })
+    .map((d) => { const p = readJson(path.join(PROJECTS_DIR, d.name, "project.json"), {}); return { id: d.name, name: p.name || d.name, created: p.created, status: p.status, duration: p.total, edit: p.editDuration, exports: (p.exports || []).length, ...(typeof p.batch === "string" ? { batch: p.batch } : {}) }; })
     .sort((a, b) => String(b.created).localeCompare(String(a.created)));
 }
 
@@ -163,7 +166,17 @@ export function loadProject(id) {
   const name = safeName(p.name || id);
   if (!exists(path.join(dir, "AGENTS.md")) || fs.readFileSync(path.join(dir, "AGENTS.md"), "utf8") !== AGENTS(name)) writeText(path.join(dir, "AGENTS.md"), AGENTS(name));
   if (!exists(path.join(dir, "CLAUDE.md")) || fs.readFileSync(path.join(dir, "CLAUDE.md"), "utf8") !== "@AGENTS.md\n") writeText(path.join(dir, "CLAUDE.md"), "@AGENTS.md\n");
-  return { ...p, id: path.basename(dir), dir };
+  // the id is the folder's real name: on a Mac "My Video" and "my video" are one folder, and must be one project here too
+  let real = dir; try { real = fs.realpathSync.native(dir); } catch {}
+  return { ...p, id: path.basename(real), dir: path.join(PROJECTS_DIR, path.basename(real)) };
+}
+/** Remove a project that never got a clip (a failed start). Anything with footage or an edit in it is left alone. */
+export function removeEmptyProject(id) {
+  const dir = projectDir(id), p = readJson(path.join(dir, "project.json"));
+  if (!p || (p.sources || []).length || (p.exports || []).length || exists(path.join(dir, FOLDERS.transcript, "lines.json"))) return false;
+  let files = []; try { files = fs.readdirSync(path.join(dir, FOLDERS.footage)); } catch {}
+  if (files.some((n) => !n.startsWith("."))) return false;
+  fs.rmSync(dir, { recursive: true, force: true }); return true;
 }
 export function saveProject(project) {
   const { dir, ...rest } = project;
@@ -230,6 +243,8 @@ export function soundAndLook(o = {}) {
   if (["careful", "bold"].includes(o.retakes)) out.retakes = o.retakes;
   if (typeof o.music === "string" && o.music.length <= 200 && !/[\/\\\u0000-\u001f]/.test(o.music) && !o.music.startsWith(".")) out.music = o.music;   // a file name inside "07 Music", never a path
   if (typeof o.musicLevel === "number" && Number.isFinite(o.musicLevel)) out.musicLevel = Math.max(-12, Math.min(6, o.musicLevel));
+  // the sound every sparkle makes: "" = the usual chime, "none" = silent stars, a library sound, or "own:<file name>"
+  if (o.sparkleSound === "" || o.sparkleSound === "none" || isSoundKey(o.sparkleSound)) out.sparkleSound = o.sparkleSound;
   return out;
 }
 /** Caption words typed by a person or an assistant: one line, no control characters, single spaces. */
@@ -241,6 +256,8 @@ export function fontList(v) {
   const names = String(v).split(",").map((x) => x.trim().replace(/^["']+|["']+$/g, "").replace(/["']/g, "").trim()).filter(Boolean).slice(0, 6);
   return names.length ? names.map((n) => (GENERIC.has(n.toLowerCase()) ? n.toLowerCase() : `"${n}"`)).join(", ") : "";
 }
+export const MAX_SPARKLES = 60;
+export const MAX_SOUNDS = 80;                         // sound effects placed by hand
 export const MAX_TITLE = 80, MAX_TITLES = 30, TITLE_STYLES = ["big", "label", "action", "note"];   // text on screen
 export const MAX_CAPTION = 60;                        // characters in one caption (more would not fit two lines of the frame)
 const STYLE_KEYS = { font: "string", weight: "number", size: "number", fill: "color", active: "color", stroke: "color", strokeW: "number", upper: "boolean", y: "number", box: "color" };
@@ -290,6 +307,9 @@ export function cleanDecisions(d) {
   if (Object.keys(mute).length) out.mute = mute;
   const noCap = Array.isArray(obj(d).noCaption) ? [...new Set(obj(d).noCaption.filter((v) => Number.isInteger(v) && v >= 0 && v < 10000000))].sort((a, b) => a - b).slice(0, 100000) : [];
   if (noCap.length) out.noCaption = noCap;
+  // sparkle: the heard words (by their number in the transcript) that get a burst of stars and a chime.
+  const spark = Array.isArray(obj(d).sparkle) ? [...new Set(obj(d).sparkle.filter((v) => Number.isInteger(v) && v >= 0 && v < 10000000))].sort((a, b) => a - b).slice(0, MAX_SPARKLES) : [];
+  if (spark.length) out.sparkle = spark;
   // titles: text on screen. at = the moment of the footage it starts on, dur = how long it shows, style = one of the title looks.
   const titles = [], tseen = new Set();
   for (const t of (Array.isArray(obj(d).titles) ? obj(d).titles : []).slice(0, 500)) {
@@ -314,6 +334,16 @@ export function cleanDecisions(d) {
     seen.add(x.id); broll.push({ id: x.id, file: x.file, at: r3(x.at), dur: r3(Math.max(0.3, Math.min(120, x.dur))), from: fin(x.from) ? r3(Math.max(0, Math.min(100000, x.from))) : 0 });
   }
   if (broll.length) out.broll = broll;
+  // sounds: effects placed by hand from the library. sound = a library id or "own:<file name>", at = the moment of the
+  // footage it lands on (a riser ends there, a whoosh peaks there, a chime starts there).
+  const sounds = [], sseen = new Set();
+  for (const s of (Array.isArray(obj(d).sounds) ? obj(d).sounds : []).slice(0, 500)) {
+    const x = obj(s);
+    if (sounds.length >= MAX_SOUNDS) break;
+    if (typeof x.id !== "string" || !/^s[0-9a-z]{1,12}$/.test(x.id) || sseen.has(x.id) || !isSoundKey(x.sound) || !fin(x.at) || x.at < 0 || x.at > 1000000) continue;
+    sseen.add(x.id); sounds.push({ id: x.id, sound: x.sound, at: r3(x.at) });
+  }
+  if (sounds.length) out.sounds = sounds;
   return out;
 }
 export function readDecisions(project) { return cleanDecisions(readJson(P(project.dir, "edit", "decisions.json"), {})); }

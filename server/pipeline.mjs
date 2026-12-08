@@ -8,10 +8,11 @@ import { hear } from "./listen.mjs";
 import { transcribe } from "./whisper.mjs";
 import { probe, outputFps, readVoice, makeProxy, makeFilmstrip, measureLoudness, renderCut, inspectExport, encoders, FFMPEG, fit, soundAudit, audioInfo, readEffect, noiseAudit, makeBrollPreview, frameMatch, frameMatchNear } from "./media.mjs";
 import * as Snd from "./sound.mjs";
+import * as Lib from "./sfxlib.mjs";
 import { renderCaptionFrames, findBrowser } from "./capframes.mjs";
 import { findLook, lookFilter, measureFrames, lookStats, findGrade, liftFilter } from "./look.mjs";
 import { listLooks, hasLook, lookPart, matchLook, makerName } from "./looks.mjs";
-import { P, saveProject, readDecisions, writeDecisions, snapshotDecisions, cleanDecisions, DEFAULTS, exportShape, VIDEO_EXT, tidyCaption, MAX_CAPTION, MAX_TITLE, MAX_TITLES, TITLE_STYLES } from "./project.mjs";
+import { P, saveProject, readDecisions, writeDecisions, snapshotDecisions, cleanDecisions, DEFAULTS, exportShape, VIDEO_EXT, tidyCaption, MAX_CAPTION, MAX_TITLE, MAX_TITLES, TITLE_STYLES, MAX_SPARKLES, MAX_SOUNDS } from "./project.mjs";
 import { run, readJson, writeJson, writeText, exists, safeName } from "./util.mjs";
 
 const STEPS = [
@@ -39,7 +40,7 @@ export class Session extends EventEmitter {
     this.s = {
       steps: STEPS.map(([id, label]) => ({ id, label, status: "wait", detail: "" })),
       total: project.total || 0, fps: project.fps || null, sources: project.sources || [],
-      peaks: null, speech: [], heard: [], atoms: [], words: [], lines: [], edit: null, captions: [], stats: null, sound: null, broll: [], titles: [], capWords: [], capsHidden: 0, capHeard: [],
+      peaks: null, speech: [], heard: [], atoms: [], words: [], lines: [], edit: null, captions: [], stats: null, sound: null, broll: [], titles: [], sparkles: [], capWords: [], capsHidden: 0, capHeard: [], queued: 0,
       proxy: { ready: false, p: 0 }, filmstrip: null, export: { status: "none", p: 0 }, error: null, relistened: 0, model: null,
     };
     const pm = readJson(P(project.dir, "previews", "proxy.json"), {});
@@ -68,9 +69,11 @@ export class Session extends EventEmitter {
   fail(e) {
     const active = this.s.steps.find((x) => x.status === "active");
     if (active) { active.status = "error"; active.detail = e.message; }
-    this.project.status = "error"; saveProject(this.project);
+    this.project.status = "error"; this.project.error = String(e.message || "It stopped with a problem.").slice(0, 400); saveProject(this.project);   // kept, so the reason is still there after a restart
     this.send("error", { error: e.message, steps: this.s.steps });
   }
+  /** Stop whatever tools are running for this project (used when one has hung): the run then fails and says so. */
+  killJobs() { for (const c of this.children) { try { c.kill("SIGKILL"); } catch {} } }
   track = (child) => { this.children.add(child); child.on("close", () => this.children.delete(child)); };
   stop() { for (const c of this.children) { try { c.kill("SIGKILL"); } catch {} } fs.unwatchFile(P(this.project.dir, "edit", "decisions.json")); }
 
@@ -81,6 +84,7 @@ export class Session extends EventEmitter {
       for (const n of names) if (/\.part\.mp4$|\.graph\.txt$|\.tmp-\d+$/.test(n)) fs.rmSync(P(this.project.dir, folder, n), { force: true });
     }
     if (this.project.status === "working") { this.project.status = exists(P(this.project.dir, "transcript", "lines.json")) ? "ready" : "new"; saveProject(this.project); }
+    if (this.project.status === "error" && typeof this.project.error === "string") this.s.error = this.project.error;
   }
 
   // ---------------------------------------------------------------- reopen a project that was already edited
@@ -110,7 +114,7 @@ export class Session extends EventEmitter {
     if (this.running) return;
     this.running = true; this.s.error = null;
     for (const st of this.s.steps) { st.status = "wait"; st.detail = ""; }
-    this.project.status = "working"; saveProject(this.project);
+    this.project.status = "working"; delete this.project.error; saveProject(this.project); this.runs = (this.runs || 0) + 1;
     this.send("start", { running: true, steps: this.s.steps, heard: [], atoms: [], words: [], lines: [], edit: null, captions: [], stats: null, export: { status: "none", p: 0 }, error: null });
     try {
       await this.organise();
@@ -125,18 +129,20 @@ export class Session extends EventEmitter {
 
   async organise() {
     this.step("organise", "active", "Looking at your clips");
-    const good = [];
+    const good = [], unreadable = [];
     for (const src of this.project.sources) {
       if (!exists(src.path)) throw new Error(`Can't find ${src.name}. Was the drive unplugged?`);
-      const info = await probe(src.path);
-      if (!info.ok) { src.skipped = info.reason; continue; }
+      // a file that cannot be read is left out (the other takes still make a video); when it is the tool or the permissions, say that instead
+      const info = await probe(src.path).catch((e) => { if (/not permitted|permission denied|ENOENT|EACCES|spawn/i.test(String(e && e.message))) throw e; return { ok: false, reason: "could not be opened as a video (damaged, unfinished, or not a video)", unreadable: true }; });
+      if (!info.ok) { src.skipped = info.reason; if (info.unreadable) unreadable.push(src.name); continue; }
       Object.assign(src, info); good.push(src);
       // colour: a few frames are measured to tell flat (log) footage from normal footage. A clip that cannot be measured is left as filmed.
       src.look = await findLook(src.path, info.duration, { onChild: this.track }).catch(() => null);
       delete src.grade;
       this.send("source", { sources: this.project.sources }, { name: src.name });
     }
-    if (!good.length) throw new Error("None of these files has video in it.");
+    if (!good.length) throw new Error(unreadable.length ? `${unreadable.join(", ")} could not be opened as a video. The file may be damaged or unfinished, or it is not a video.` : "None of these files has video in it.");
+    if (unreadable.length) this.send("note", {}, { text: `${unreadable.join(", ")} could not be opened as a video and was left out.`, bad: true });
     if (good.reduce((n, x) => n + x.duration, 0) > 3 * 3600) throw new Error("That is more than 3 hours of footage. Try it in smaller batches.");
     // the order they were filmed. Clips added to an edited video later (batch 1, 2 ...) always stay after the ones before them.
     good.sort((a, b) => (a.batch || 0) - (b.batch || 0) || String(a.created || a.name).localeCompare(String(b.created || b.name)));
@@ -465,6 +471,29 @@ export class Session extends EventEmitter {
     for (let i = 0; i + 1 < shown.length; i++) if (shown[i].e1 > shown[i + 1].e0) { shown[i].e1 = shown[i + 1].e0; if (shown[i].e1 - shown[i].e0 < 0.2) { shown[i].hidden = true; delete shown[i].e0; delete shown[i].e1; } }
     return out;
   }
+  /**
+   * Where each sparkle falls in this edit: on the start of its word, for about two thirds of a second. A word that is
+   * cut has no sparkle (it comes back with the word). [{ wi, text, e, f0, f1 }] in the order they play.
+   */
+  sparklePlan(edit, words, d = readDecisions(this.project)) {
+    if (!edit || !(d.sparkle || []).length) return [];
+    const out = [], fps = edit.fps, len = Math.max(6, Math.round(fps * 0.68));
+    for (const wi of d.sparkle) {
+      const w = words[wi]; if (!w) continue;
+      const mid = (w.t0 + w.t1) / 2, p = A.placeInEdit(edit.segments, fps, mid); if (!p) continue;
+      const e = Math.max(p.start, p.e - (mid - w.t0) / p.speed), f0 = Math.round(e * fps);
+      if (f0 >= edit.frames - 2) continue;
+      out.push({ wi, text: String(w.w).replace(/[,.;:!?]+$/, ""), e: +e.toFixed(4), f0, f1: Math.min(edit.frames, f0 + len) });
+    }
+    out.sort((a, b) => a.f0 - b.f0);
+    for (let i = 0; i + 1 < out.length; i++) if (out[i].f1 > out[i + 1].f0) out[i].f1 = out[i + 1].f0;      // one burst at a time
+    return out.filter((x) => x.f1 - x.f0 >= 3);
+  }
+  /** The heard words that are in the edit (their numbers), in the order they were filmed. */
+  keptWords(d = readDecisions(this.project)) {
+    if (!this.s.edit) return [];
+    return this.s.atoms.filter((a) => A.isKept(a, d.lines)).flatMap((a) => a.words || []).filter((wi) => this.s.words[wi] && A.wordInEdit(this.s.edit, this.s.words[wi]));
+  }
   /** The texts that show, in edit frames and in order: what the preview and the export draw. */
   titleFrames(edit = this.s.edit, titles = this.s.titles) {
     if (!edit) return [];
@@ -486,7 +515,9 @@ export class Session extends EventEmitter {
   const exp = o.exportSize !== "1080" || o.exportFps !== "auto" || o.exportQuality !== "standard" ? [o.exportSize, o.exportFps, o.exportQuality] : [];
     const shots = (this.s.broll || []).filter((b) => !b.hidden).map((b) => [b.file, b.e0, b.e1, b.from]);          // counted only when there is b-roll
     const texts = this.titleFrames();                                                                             // counted only when there is text on screen
-    return hash(JSON.stringify([this.s.edit.segments, this.s.captions, o.captionStyle, readDecisions(this.project).captionStyleCustom, ...(ck ? [ck] : []), ...snd, ...exp, ...(shots.length ? [shots] : []), ...(texts.length ? [texts] : [])]));
+    const stars = (this.s.sparkles || []).map((x) => [x.f0, x.f1, p.own.sparkle || ""]);                          // and only when there are sparkles
+    const fx = p.cues.filter((c) => c.placed).map((c) => [c.t, c.kind]), chime = p.sparkleSound !== "sparkle" && stars.length ? [p.sparkleSound] : [];   // sounds placed by hand, a sparkle sound picked
+    return hash(JSON.stringify([this.s.edit.segments, this.s.captions, o.captionStyle, readDecisions(this.project).captionStyleCustom, ...(ck ? [ck] : []), ...snd, ...exp, ...(shots.length ? [shots] : []), ...(texts.length ? [texts] : []), ...(stars.length ? [stars] : []), ...(fx.length ? [fx] : []), ...chime]));
   }
 
   // ---------------------------------------------------------------- sound
@@ -496,16 +527,42 @@ export class Session extends EventEmitter {
     return { music: list("music"), sfx: list("sfx") };
   }
   /** What the sound of this edit will be: decided here, heard in the export. Sent to the window so it can show it. */
-  soundPlan(edit = this.s.edit, o = this.options()) {
+  soundPlan(edit = this.s.edit, o = this.options(), sparkles = edit === this.s.edit ? this.s.sparkles : []) {
     const files = this.soundFiles(), music = o.music && files.music.includes(o.music) ? o.music : null;
-    const cues = o.sfx === "soft" && edit ? Snd.sfxCues(edit.segments, this.project.fps) : [];
+    const onCuts = o.sfx === "soft" && edit ? Snd.sfxCues(edit.segments, this.project.fps) : [];
+    // a chime on every sparkle (asked for by name, so it does not wait for "sound effects" to be switched on).
+    // Which sound: the one picked in the library, an own file that is still there, or the usual chime. "none" = silent stars.
+    const want = o.sparkleSound, own = Lib.ownFile(want);
+    const sparkleSound = want === "none" ? "none" : (Lib.isLibrary(want) || (own && files.sfx.includes(own))) ? want : "sparkle";
+    const chimes = edit && sparkleSound !== "none" ? (sparkles || []).map((x) => ({ t: x.e, frame: x.f0, kind: sparkleSound, spark: true, lift: sparkleSound === "sparkle" ? 4 : Math.max(2, Lib.liftOf(sparkleSound)) })) : [];
+    const placed = edit ? this.soundSpots(edit, undefined, files) : [];
+    const cues = chimes.length || placed.length ? [...onCuts, ...chimes, ...placed].sort((a, b) => a.t - b.t) : onCuts;
     const pick = (re) => files.sfx.find((n) => re.test(n)) || null;
-    return { clean: o.voiceClean !== false, music, musicLevel: o.musicLevel || 0, cues,
-      own: { whoosh: pick(/whoosh|swoosh|swish|swipe|sweep/i), pop: pick(/pop|click|tick|flick|blip/i) }, files };
+    return { clean: o.voiceClean !== false, music, musicLevel: o.musicLevel || 0, cues, sparkleSound,
+      own: { whoosh: pick(/whoosh|swoosh|swish|swipe|sweep/i), pop: pick(/pop|click|tick|flick|blip/i), ...(chimes.length && sparkleSound === "sparkle" ? { sparkle: pick(/(^|[^a-z])(sparkle|chime|twinkle|shine|ding|bell)s?([^a-z]|$)/i) } : {}) }, files };
+  }
+  /**
+   * The sound effects placed by hand, in this edit. Each is tied to a moment of the footage, like text on screen: it moves
+   * with its words, and is not heard while that moment is cut. Its hit lands on the moment (a riser ends there).
+   * [{ t, frame, kind, id, at, hit, name, lift, placed: true }] where t is when the sound starts, in edit seconds.
+   */
+  soundSpots(edit, d = readDecisions(this.project), files = this.soundFiles()) {
+    if (!edit) return [];
+    const out = [];
+    for (const s of d.sounds || []) {
+      const own = Lib.ownFile(s.sound); if (own && !files.sfx.includes(own)) continue;      // the file was taken out of the folder
+      const p = A.placeInEdit(edit.segments, edit.fps, s.at + 0.0005); if (!p) continue;
+      const hit = p.e, t = Math.max(0, hit - Lib.landOf(s.sound));
+      if (hit >= edit.duration - 0.02) continue;
+      const lib = Lib.makeSound(s.sound), len = lib ? lib.l.length / Snd.SR : 1;                     // an own file: shown a second long
+      out.push({ t: +t.toFixed(4), frame: Math.round(t * edit.fps), kind: s.sound, id: s.id, at: s.at, hit: +hit.toFixed(4), len: +len.toFixed(3), name: Lib.nameOf(s.sound), lift: Lib.liftOf(s.sound), placed: true });
+    }
+    return out.sort((a, b) => a.t - b.t);
   }
   soundDetail(p = this.s.sound) {
     if (!p) return "";
-    const fx = p.cues.length ? `${p.cues.length} soft effect${p.cues.length > 1 ? "s" : ""} on the cuts${p.own.whoosh || p.own.pop ? " (your own sounds)" : ""}` : this.options().sfx === "soft" ? "no cut needs an effect" : "effects off";
+    const ch = p.cues.filter((c) => c.spark).length, hand = p.cues.filter((c) => c.placed).length, cut = p.cues.length - ch - hand;
+    const fx = [cut ? `${cut} soft effect${cut > 1 ? "s" : ""} on the cuts${p.own.whoosh || p.own.pop ? " (your own sounds)" : ""}` : this.options().sfx === "soft" ? "no cut needs an effect" : "effects off", ch ? `${ch} sparkle chime${ch > 1 ? "s" : ""}` : "", hand ? `${hand} sound effect${hand > 1 ? "s" : ""} you placed` : ""].filter(Boolean).join(" · ");
     return `voice clean-up ${p.clean ? "on" : "off"} · ${p.music ? `music: ${p.music.replace(/\.[^.]+$/, "")}` : "no music"} · ${fx}`;
   }
 
@@ -532,7 +589,8 @@ export class Session extends EventEmitter {
     const byKind = {};
     for (const c of edit.cuts) byKind[c.kind] = (byKind[c.kind] || 0) + (c.t1 - c.t0);
     stats.time = byKind;
-    this.s.edit = edit; this.s.captions = captions; this.s.stats = stats; this.s.sound = this.soundPlan(edit, o); this.s.broll = this.brollPlan(edit, d); this.s.titles = this.titlePlan(edit, d);
+    this.s.edit = edit; this.s.captions = captions; this.s.stats = stats; this.s.sparkles = this.sparklePlan(edit, words, d); this.s.sound = this.soundPlan(edit, o);     // (the chimes are part of the sound)
+    this.s.broll = this.brollPlan(edit, d); this.s.titles = this.titlePlan(edit, d);
     const dir = this.project.dir;
     // phrases: the numbers decisions.json uses (after any split), so a person or an assistant reading the folder names the right one
     const phrases = atoms.filter((a) => a.text).map((a) => ({ id: a.id, start: a.t0, end: a.t1, text: a.text, state: A.isKept(a, d.lines) ? "kept" : "cut", ...(a.auto ? { why: `${a.auto.kind}: ${a.auto.why}` } : {}) }));
@@ -546,7 +604,7 @@ export class Session extends EventEmitter {
     if (this.s.export.status === "done" && this.s.export.editHash !== this.editHash()) this.s.export.status = "stale";
     this.syncProxy(); this.syncBrollPreviews();
     if (announce) {
-      this.send("edit", { edit, captions, stats, sound: this.s.sound, decisions: d, export: this.s.export, atoms, lines: this.s.lines, broll: this.s.broll, titles: this.s.titles, capWords: this.s.capWords, capsHidden: this.s.capsHidden, capHeard: this.s.capHeard });
+      this.send("edit", { edit, captions, stats, sound: this.s.sound, decisions: d, export: this.s.export, atoms, lines: this.s.lines, broll: this.s.broll, titles: this.s.titles, sparkles: this.s.sparkles, capWords: this.s.capWords, capsHidden: this.s.capsHidden, capHeard: this.s.capHeard });
       this.describeSteps(true);
     }
   }
@@ -628,6 +686,14 @@ export class Session extends EventEmitter {
       d.captionText = now;
     }
     if (patch.captionText === null) delete d.captionText;
+    // sparkle: { add: [word numbers] } | { remove: [word numbers] } | null (none)
+    if (patch.sparkle === null) delete d.sparkle;
+    else if (patch.sparkle && typeof patch.sparkle === "object") {
+      const nums = (x) => (Array.isArray(x) ? x.filter((w) => Number.isInteger(w) && w >= 0 && w < this.s.words.length).slice(0, 400) : []);
+      const now = new Set(d.sparkle || []); for (const w of nums(patch.sparkle.add)) now.add(w); for (const w of nums(patch.sparkle.remove)) now.delete(w);
+      if (now.size > MAX_SPARKLES) return { ok: false, error: `A video holds up to ${MAX_SPARKLES} sparkles. Remove some first.` };
+      d.sparkle = [...now];
+    }
     // titles (text on screen): { add: { text, at, dur?, style? } } | { set: { id, text?, at?, dur?, style? } } | { remove: id or [ids] }
     if (patch.titles && typeof patch.titles === "object") {
       let list = (d.titles || []).map((x) => ({ ...x })); const t = patch.titles;
@@ -665,6 +731,28 @@ export class Session extends EventEmitter {
       const gone = new Set((Array.isArray(b.remove) ? b.remove : [b.remove]).filter((x) => typeof x === "string"));
       if (gone.size) list = list.filter((x) => !gone.has(x.id));
       d.broll = list;
+    }
+    // sounds (effects from the library): { add: { sound, at } } | { set: { id, at?, sound? } } | { remove: id or [ids] } | null (none)
+    if (patch.sounds === null) delete d.sounds;
+    else if (patch.sounds && typeof patch.sounds === "object") {
+      let list = (d.sounds || []).map((x) => ({ ...x })); const s = patch.sounds;
+      const usable = (k) => Lib.isLibrary(k) || (Lib.isSoundKey(k) && this.soundFiles().sfx.includes(Lib.ownFile(k)));
+      if (s.add) {
+        if (!usable(s.add.sound)) return { ok: false, error: "That sound is not in the library." };
+        if (!sec(s.add.at) || s.add.at < 0) return { ok: false, error: "Put the red line where the sound should go first." };
+        if (list.length >= MAX_SOUNDS) return { ok: false, error: `A video holds up to ${MAX_SOUNDS} sound effects. Remove some first.` };
+        let id; do { id = "s" + crypto.randomBytes(3).toString("hex"); } while (list.some((x) => x.id === id));
+        list.push({ id, sound: s.add.sound, at: Math.round(s.add.at * 1000) / 1000 }); made = id;
+      }
+      if (s.set && typeof s.set.id === "string") {
+        const x = list.find((y) => y.id === s.set.id);
+        if (!x) return { ok: false, error: "That sound is not there any more." };
+        if (sec(s.set.at) && s.set.at >= 0) x.at = Math.round(s.set.at * 1000) / 1000;
+        if (s.set.sound !== undefined) { if (!usable(s.set.sound)) return { ok: false, error: "That sound is not in the library." }; x.sound = s.set.sound; }
+      }
+      const gone = new Set((Array.isArray(s.remove) ? s.remove : [s.remove]).filter((x) => typeof x === "string"));
+      if (gone.size) list = list.filter((x) => !gone.has(x.id));
+      d.sounds = list;
     }
     // split: { t } = a moment of the footage. It comes last: the phrases get new numbers, and every choice made so far is carried over to them.
     if (patch.split && sec(patch.split.t)) {
@@ -741,12 +829,12 @@ export class Session extends EventEmitter {
       this.send("export", { export: { status: "working", p: 0 } });
       // ONE picture of the edit is taken here and used for everything below, so a change made while the video renders
       // can never give captions from one edit laid over the cut of another.
-      const snap = { edit: this.s.edit, captions: this.s.captions, lines: { ...d.lines }, trim: { ...(d.trim || {}) }, broll: (this.s.broll || []).filter((b) => !b.hidden), titles: this.titleFrames() };
+      const snap = { edit: this.s.edit, captions: this.s.captions, lines: { ...d.lines }, trim: { ...(d.trim || {}) }, broll: (this.s.broll || []).filter((b) => !b.hidden), titles: this.titleFrames(), sparks: (this.s.sparkles || []).map((x) => ({ f0: x.f0, f1: x.f1, e: x.e })) };
       if (await this.ensureGrades().catch(() => false)) this.rebuild(true);
       const segments = this.renderSegments(), editHash = this.editHash();
       if (segments.length > 1500) throw new Error("This edit has more cuts than one export can handle. Choose Natural pacing or export it in two parts.");
       const notes = [], shape = exportShape(o);
-      const { sound, plan } = await this.buildSound(snap.edit, o, notes);
+      const { sound, plan } = await this.buildSound(snap.edit, o, notes, snap.sparks);
       const loud = await measureLoudness({ segments, fps, sound }).catch(() => null);
       let audit = null;
       if (sound.music || sound.sfxFile) {
@@ -755,10 +843,10 @@ export class Session extends EventEmitter {
         audit = await soundAudit({ segments, fps, sound, loud, dir: P(dir, "previews") }).catch((e) => { notes.push(`The sound could not be measured first (${e.message}).`); return null; });
         if (audit && audit.lufs != null && Math.abs(audit.lufs + 14) > 0.3) sound.trimDb = Math.max(-6, Math.min(6, -14 - audit.lufs));
       }
-      if (snap.captions.length || snap.titles.length) {
-        this.step("export", "active", snap.captions.length ? "Drawing the captions" : "Drawing the text");
-        const lost = snap.captions.length && snap.titles.length ? "The captions and the text on screen" : snap.captions.length ? "The captions" : "The text on screen", srt = snap.captions.length ? " The captions are in the .srt file next to the video." : "";
-        try { cap = await renderCaptionFrames({ captions: snap.captions, titles: snap.titles, style: o.captionStyle, custom: d.captionStyleCustom, totalFrames: snap.edit.frames, width: shape.width, height: shape.height, onChild: this.track }); }
+      if (snap.captions.length || snap.titles.length || snap.sparks.length) {
+        this.step("export", "active", snap.captions.length ? "Drawing the captions" : snap.titles.length ? "Drawing the text" : "Drawing the sparkles");
+        const lost = snap.captions.length && snap.titles.length ? "The captions and the text on screen" : snap.captions.length ? "The captions" : snap.titles.length ? "The text on screen" : "The sparkles", srt = snap.captions.length ? " The captions are in the .srt file next to the video." : "";
+        try { cap = await renderCaptionFrames({ captions: snap.captions, titles: snap.titles, sparks: snap.sparks, style: o.captionStyle, custom: d.captionStyleCustom, totalFrames: snap.edit.frames, width: shape.width, height: shape.height, onChild: this.track }); }
         catch (e) { snap.drawNote = `${lost} could not be drawn into the video (${e.message}).${srt}`; }
         if (!cap && !snap.drawNote) snap.drawNote = `No browser was found to draw with, so the video has no ${lost.replace(/^The /, "").replace("captions and the text", "captions or text")}.${srt} Install Chrome, Edge or Brave and export again.`;
         if (snap.drawNote) notes.push(snap.drawNote);
@@ -793,8 +881,8 @@ export class Session extends EventEmitter {
   }
 
   /** Everything the export needs to know about the sound, measured: the room, the music file, the effects laid on the cuts. */
-  async buildSound(edit, o, notes) {
-    const dir = this.project.dir, plan = this.soundPlan(edit, o), levels = readJson(P(dir, "transcript", "lines.json"), {}).levels || {};
+  async buildSound(edit, o, notes, sparkles = undefined) {
+    const dir = this.project.dir, plan = sparkles ? this.soundPlan(edit, o, sparkles) : this.soundPlan(edit, o), levels = readJson(P(dir, "transcript", "lines.json"), {}).levels || {};
     const num = (v) => (typeof v === "number" && Number.isFinite(v) ? v : null);
     const sound = { clean: plan.clean, floorDb: num(levels.floor), speechDb: num(levels.top), music: null, sfxFile: null, trimDb: 0 };
     if (plan.music) {
@@ -804,12 +892,21 @@ export class Session extends EventEmitter {
     plan.placed = [];
     if (plan.cues.length) {
       const sounds = {};
-      for (const kind of ["whoosh", "pop"]) if (plan.own[kind]) {
+      for (const kind of ["whoosh", "pop", "sparkle"]) if (plan.own[kind]) {
         try { const file = P(dir, "sfx", plan.own[kind]); assertPlainFile(file); sounds[kind] = await readEffect(file); }
         catch (e) { notes.push(`${plan.own[kind]} could not be used, so the built-in ${kind} was used instead.`); }
       }
+      // every other sound the edit uses: from the library, or one of the user's own files picked in the library
+      for (const kind of new Set(plan.cues.map((c) => c.kind))) {
+        if (sounds[kind]) continue;
+        const own = Lib.ownFile(kind);
+        if (own) {
+          try { const file = P(dir, "sfx", own); assertPlainFile(file); sounds[kind] = await readEffect(file); }
+          catch (e) { notes.push(`${own} could not be used, so it was left out.`); }
+        } else if (Lib.isLibrary(kind)) sounds[kind] = Lib.makeSound(kind);
+      }
       const stem = Snd.sfxStem({ cues: plan.cues, seconds: edit.duration, sounds });
-      plan.placed = stem.placed;
+      plan.placed = stem.placed; plan.stemPeak = stem.peak;
       if (stem.placed.length) sound.sfxFile = Snd.writeStereoWav(P(dir, "previews", "effects.part.wav"), stem);
     }
     return { sound, plan };
@@ -838,9 +935,9 @@ export class Session extends EventEmitter {
         detail: !sound.music ? "the music file could not be used" : under == null ? "could not be measured" : `${plan.music.replace(/\.[^.]+$/, "")} · ${under.toFixed(0)} dB under your voice${sound.music.seconds < this.s.edit.duration ? " · looped to fit" : ""}` });
     }
     if (plan.cues.length) {
-      const peak = plan.placed.length ? Math.max(...plan.placed.map((x) => x.peak)) : null;
+      const peak = plan.placed.length ? (plan.stemPeak ?? Math.max(...plan.placed.map((x) => x.peak))) : null;      // the peak of everything together, as it is heard
       list.push({ id: "sfx", label: "Sound effects placed", ok: plan.placed.length === plan.cues.length && peak != null && peak <= Snd.RULES.sfxPeak,
-        detail: plan.placed.length ? `${plan.placed.length} soft effect${plan.placed.length > 1 ? "s" : ""} on the cuts · loudest peak ${peak.toFixed(0)} dB` : "none could be placed" });
+        detail: plan.placed.length ? (() => { const ch = plan.placed.filter((x) => x.spark).length, hand = plan.placed.filter((x) => x.placed).length, cut = plan.placed.length - ch - hand; return `${[cut ? `${cut} soft effect${cut > 1 ? "s" : ""} on the cuts` : "", ch ? `${ch} sparkle chime${ch > 1 ? "s" : ""}` : "", hand ? `${hand} placed by you` : ""].filter(Boolean).join(" · ")} · loudest peak ${peak.toFixed(0)} dB`; })() : "none could be placed" });
     }
     return list;
   }
@@ -880,6 +977,7 @@ export class Session extends EventEmitter {
       for (const f of [wav, P(this.project.dir, "audio", "readback.json")]) fs.rmSync(f, { force: true });
     } catch (e) { list.push({ id: "readback", label: "Every word is whole", ok: false, detail: "could not read the cut back: " + e.message }); }
     if ((snap.titles || []).length) list.push({ id: "titles", label: "Text on screen", ok: !!cap, detail: cap ? `${snap.titles.length} text${snap.titles.length > 1 ? "s" : ""} drawn into the video` : (snap.drawNote || "not drawn in") });
+    if ((snap.sparks || []).length) list.push({ id: "sparkles", label: "Sparkles", ok: !!cap, detail: cap ? `${snap.sparks.length} burst${snap.sparks.length > 1 ? "s" : ""} of stars drawn in, each with a chime` : (snap.drawNote || "not drawn in") });
     if (snap.captions.length) list.push({ id: "captions", label: "Captions burned in", ok: !!cap, detail: cap ? `${snap.captions.length} captions, ${cap.pictures} drawings` : (snap.drawNote || notes[0] || "not burned in") });
     // b-roll: the middle of every shot is looked up in the finished video and compared with the same moment of the b-roll file
     if (snap.broll && snap.broll.length) {

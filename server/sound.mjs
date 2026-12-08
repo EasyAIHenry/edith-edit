@@ -266,6 +266,22 @@ export function synthPop({ seconds = 0.09, sr = SR } = {}) {
   return { l, r };
 }
 
+/** A sparkle: three small bell notes going up, each ringing out for a moment, spread a little left to right. */
+export function synthSparkle({ seconds = 0.9, sr = SR } = {}) {
+  const n = Math.round(seconds * sr), l = new Float32Array(n), r = new Float32Array(n);
+  const notes = [[0, 1568, -0.35], [0.075, 2093, 0.1], [0.15, 2637, 0.4]];        // start (s), pitch (Hz), place left to right
+  for (const [at, hz, pan] of notes) {
+    const i0 = Math.round(at * sr), gl = Math.cos((pan + 1) * Math.PI / 4), gr = Math.sin((pan + 1) * Math.PI / 4);
+    for (let i = i0; i < n; i++) {
+      const t = (i - i0) / sr, env = Math.min(1, t / 0.003) * Math.exp(-t / 0.16) * Math.min(1, (n - i) / (0.02 * sr));
+      // a bell is a note plus overtones that are not whole multiples of it, dying faster than the note
+      const v = (Math.sin(2 * Math.PI * hz * t) + 0.42 * Math.exp(-t / 0.07) * Math.sin(2 * Math.PI * hz * 2.76 * t) + 0.2 * Math.exp(-t / 0.04) * Math.sin(2 * Math.PI * hz * 5.4 * t)) * env;
+      l[i] += v * gl; r[i] += v * gr;
+    }
+  }
+  return { l, r };
+}
+
 /** Raw decoded audio (ffmpeg -f s16le or f32le, 48 kHz) -> { l, r }, for the user's own effect files. */
 export function soundFromPcm(buf, { channels = 2, format = "s16le" } = {}) {
   const bytes = format === "f32le" ? 4 : 2, n = Math.floor(buf.length / (bytes * channels));
@@ -316,8 +332,11 @@ export function sfxCues(segments, fps, { minGapSeconds = 2.5, minGapFrames = 10,
  */
 export function sfxStem({ cues = [], seconds, sounds = {}, levelDb = RULES.sfx, target = RULES.lufs, peakDb = RULES.sfxPeak - 1, sr = SR } = {}) {
   const n = Math.max(1, Math.round((num(seconds) ?? 0) * sr)), l = new Float32Array(n), r = new Float32Array(n), placed = [], ready = {};
-  const prepare = (kind) => {
-    let s = sounds[kind] || (kind === "pop" ? synthPop({ sr }) : synthWhoosh({ sr }));
+  const builtIn = (kind) => (kind === "pop" ? synthPop({ sr }) : kind === "sparkle" ? synthSparkle({ sr }) : kind === "whoosh" ? synthWhoosh({ sr }) : null);
+  // lift: dB above the usual effect level. A cue may say its own (a library sound does); a sparkle chime is 4 by default.
+  const prepare = (kind, lift) => {
+    let s = sounds[kind] || builtIn(kind);
+    if (!s || !s.l || !s.l.length) return null;                                   // a sound that is not there is left out, never guessed
     // 2 s at most, faded at the end: effects are at least 2.5 s apart, so two can never pile up
     const max = Math.round(2 * sr);
     if (s.l.length > max) {
@@ -328,21 +347,27 @@ export function sfxStem({ cues = [], seconds, sounds = {}, levelDb = RULES.sfx, 
     const lv = soundLevel(s);
     if (!Number.isFinite(lv.rms) || lv.rms < -120) return null;                 // an empty file
     // The voice at -14 LUFS reads about 2.3 dB lower as plain per-channel RMS, hence the same shift here.
-    let gain = target - 2.3 + levelDb - lv.rms;
+    let gain = target - 2.3 + levelDb + lift - lv.rms;        // a chime is asked for by name, so it sits a little above the cut effects
     if (lv.peak + gain > peakDb) gain = peakDb - lv.peak;
     const k = lin(gain);
     return { l: s.l.map((v) => v * k), r: s.r.map((v) => v * k), peak: lv.peak + gain };
   };
   for (const c of cues) {
-    const kind = c.kind === "pop" ? "pop" : "whoosh";
-    const s = ready[kind] ??= prepare(kind);
+    const kind = typeof c.kind === "string" && c.kind ? c.kind : "whoosh";
+    const lift = num(c.lift) ?? (kind === "sparkle" ? 4 : 0), key = `${kind}|${lift}`;
+    const s = key in ready ? ready[key] : (ready[key] = prepare(kind, lift));
     const at = Math.round((num(c.t) ?? -1) * sr);
     if (!s || at < 0 || at >= n) continue;
     const m = Math.min(s.l.length, n - at);
     for (let i = 0; i < m; i++) { l[at + i] += s.l[i]; r[at + i] += s.r[i]; }
-    placed.push({ t: at / sr, kind, peak: Number(s.peak.toFixed(2)) });
+    placed.push({ t: at / sr, kind, peak: Number(s.peak.toFixed(2)), ...(c.spark ? { spark: true } : {}), ...(c.placed ? { placed: true } : {}) });
   }
-  return { l, r, placed };
+  // Sounds can land on top of each other (a chime on a cut, two chimes on neighbouring words). Each one alone keeps to the
+  // rule; the sum is what is heard, so the sum is measured, and turned down as a whole if it goes over.
+  let top = 0; for (let i = 0; i < n; i++) { const a = Math.abs(l[i]), b = Math.abs(r[i]); if (a > top) top = a; if (b > top) top = b; }
+  let peak = top > 0 ? 20 * Math.log10(top) : -Infinity;
+  if (peak > peakDb + 0.001) { const k = lin(peakDb - peak); for (let i = 0; i < n; i++) { l[i] *= k; r[i] *= k; } peak = peakDb; }
+  return { l, r, placed, peak: Number.isFinite(peak) ? Number(peak.toFixed(2)) : null };
 }
 
 /** { l, r } -> the bytes of a 16-bit stereo WAV. (writeWav in util.mjs is mono 16 kHz, for listening only.) */

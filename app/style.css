@@ -163,7 +163,7 @@ input[type=text]::placeholder { color: #565b64; }
 
 /* ---------- preview ---------- */
 #stage { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; min-height: 0; padding: 14px 0 10px; }
-.frame { position: relative; height: calc(100% - 46px); aspect-ratio: 9 / 16; max-width: 100%; border-radius: 10px; overflow: hidden; background: #000; border: 1px solid var(--line); }
+.frame { position: relative; height: calc(100% - 108px); aspect-ratio: 9 / 16; max-width: 100%; border-radius: 10px; overflow: hidden; background: #000; border: 1px solid var(--line); }
 .frame video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; transform-origin: 50% 38%; transition: opacity .3s; }
 .frame canvas { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 .badge { position: absolute; left: 8px; top: 8px; font: 600 10px var(--mono); color: #fff; background: rgba(0, 0, 0, .6); padding: 3px 7px; border-radius: 5px; }
@@ -280,3 +280,68 @@ kbd { font: 600 11px "SF Mono", Menlo, monospace; background: #1b1e23; border: 1
 @media (max-width: 1560px) { #tl-info { display: none; } .tl-bar { justify-content: space-between; } }
 @media (max-width: 1400px) { .tl-tools { gap: 4px; } .tl-tools .ghost.small { padding: 5px 7px; } .tl-select { padding: 4px 3px; } .tl-sep { margin: 0 1px; } }
 .cap-edit select { background: #0f1114; color: #fff; border: 1px solid #4a505a; border-radius: 8px; height: 30px; padding: 0 6px; font: inherit; font-size: 12px; }
+/* several clips: separate videos or takes of one */
+#many button { display: grid; gap: 3px; text-align: left; padding: 10px 12px; }
+#many button span { font-size: 12px; color: var(--dim); font-weight: 400; }
+.proj.busy .meta { color: var(--accent); }
+/* the videos started together: always in view above the preview, one click from each other */
+.batch { position: absolute; top: 58px; left: 50%; transform: translateX(-50%); z-index: 6; display: flex; align-items: center; gap: 6px; max-width: min(92vw, 980px); overflow-x: auto; padding: 5px 8px; background: rgba(16, 18, 21, .92); border: 1px solid var(--line); border-radius: 12px; scrollbar-width: thin; }
+.batch .lead { color: var(--dim); font-size: 12px; white-space: nowrap; padding: 0 4px; }
+.batch button { flex: none; display: flex; align-items: center; gap: 6px; max-width: 190px; padding: 4px 9px; border: 1px solid var(--line); border-radius: 8px; font-size: 12px; color: var(--txt); background: var(--panel); white-space: nowrap; }
+.batch button .nm { overflow: hidden; text-overflow: ellipsis; }
+.batch button .st { color: var(--dim); font-size: 11px; }
+.batch button.on { border-color: var(--lime); background: #0e1a22; color: #fff; }
+.batch button.ready .st { color: #34d399; }
+.batch button.now .st { color: var(--accent); }
+.batch button.bad .st { color: #f87171; }
+/* with the strip showing, the picture starts below it (the strip never covers the video) */
+#editor.has-batch #stage { padding-top: 58px; }
+/* the chat box: say what you want changed, in your own words */
+.chat { border-bottom: 1px solid var(--line); padding-bottom: 12px; }
+.chat-log { display: grid; gap: 6px; max-height: 190px; overflow: auto; padding: 0 16px 8px; }
+.chat-log p { margin: 0; padding: 7px 10px; border-radius: 10px; font-size: 12.5px; line-height: 1.4; max-width: 92%; }
+.chat-log .me { justify-self: end; background: #12344a; color: #fff; border-bottom-right-radius: 3px; }
+.chat-log .it { justify-self: start; background: #1b1f25; color: #d7d9dd; border-bottom-left-radius: 3px; }
+.chat-log .it.wait { color: var(--dim); }
+.chat-chips { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 16px 8px; }
+.chat-chips button { font-size: 11.5px; padding: 4px 9px; border: 1px solid var(--line); border-radius: 999px; color: #c9ccd2; background: var(--bg); text-align: left; }
+.chat-chips button:hover { border-color: var(--accent); color: #fff; }
+.chat-form { display: flex; gap: 6px; padding: 0 16px; }
+.chat-form input { flex: 1; min-width: 0; height: 32px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: #fff; padding: 0 10px; font: inherit; font-size: 13px; }
+.chat-form input:focus { outline: 2px solid var(--accent); outline-offset: 0; border-color: transparent; }
+.chat-form button { background: var(--accent); color: #04121b; font-weight: 800; font-size: 12px; padding: 0 12px; border-radius: 8px; }
+.chat-form button:disabled { opacity: .5; }
+/* a short window: the chat keeps to a few lines so the edit plan stays in view */
+@media (max-height: 820px) { .chat-log { max-height: 96px; } .chat-chips { max-height: 58px; overflow: hidden; } }
+
+/* the prompt bar: the main way to change an edit, right under the preview (the reel's selling point, 8 Dec) */
+.prompt-bar { width: min(620px, 94%); display: flex; align-items: center; gap: 10px; padding: 5px 5px 5px 16px; border-radius: 999px; border: 1.5px solid transparent;
+  background: linear-gradient(#12161c, #12161c) padding-box, linear-gradient(90deg, var(--accent), #e2ff3a) border-box; box-shadow: 0 0 22px rgba(57, 200, 255, .16); transition: box-shadow .2s; }
+.prompt-bar:focus-within { box-shadow: 0 0 0 3px rgba(57, 200, 255, .18), 0 0 30px rgba(57, 200, 255, .32); }
+.prompt-bar .spark { color: #e2ff3a; font-size: 17px; line-height: 1; }
+.prompt-bar input { flex: 1; min-width: 0; height: 40px; border: 0; background: transparent; color: #fff; font: inherit; font-size: 15px; }
+.prompt-bar input::placeholder { color: #7d838d; }
+.prompt-bar input:focus { outline: none; }
+.prompt-bar button { height: 40px; padding: 0 20px; border-radius: 999px; background: var(--accent); color: #04121b; font-weight: 800; font-size: 14px; }
+.prompt-bar button:disabled { opacity: .5; }
+
+/* the sound effects library (8 Dec): a panel over the timeline, sounds grouped, each with listen and add */
+.sfx-lib { position: fixed; z-index: 27; right: 16px; bottom: 300px; width: min(94vw, 400px); max-height: 60vh; display: flex; flex-direction: column; gap: 8px;
+  background: #1a1d22; border: 1px solid #3a3f48; border-radius: 14px; padding: 12px 12px 10px; box-shadow: 0 16px 48px rgba(0, 0, 0, .6); }
+.sfx-lib .sfx-head { display: flex; align-items: center; justify-content: space-between; }
+.sfx-lib h3 { margin: 0; font-size: 13px; letter-spacing: .08em; text-transform: uppercase; color: #c9ced6; }
+.sfx-lib .sfx-note { margin: 0; font-size: 12px; color: #8d939c; line-height: 1.4; }
+.sfx-lib .sfx-spark { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 13px; font-weight: 700; color: #e2ff3a;
+  background: rgba(226, 255, 58, .07); border: 1px solid rgba(226, 255, 58, .25); border-radius: 10px; padding: 7px 10px; }
+.sfx-lib .sfx-spark select { background: #0f1114; color: #fff; border: 1px solid #4a505a; border-radius: 8px; height: 30px; font: inherit; font-size: 13px; padding: 0 8px; }
+.sfx-list { overflow-y: auto; display: grid; gap: 2px; padding-right: 2px; }
+.sfx-list h4 { margin: 8px 2px 2px; font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: #6f7580; }
+.sfx-row { display: grid; grid-template-columns: 32px 1fr auto auto; align-items: center; gap: 8px; padding: 4px 6px; border-radius: 9px; }
+.sfx-row:hover { background: #23272e; }
+.sfx-row .sfx-play { width: 30px; height: 30px; border-radius: 50%; padding: 0; background: #2a2f37; color: #fff; font-size: 11px; }
+.sfx-row .sfx-play.on { background: var(--accent); color: #04121b; }
+.sfx-row .sfx-name { font-size: 14px; font-weight: 700; color: #eef0f3; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sfx-row .sfx-len { font-size: 11px; color: #6f7580; font-variant-numeric: tabular-nums; }
+.sfx-row .sfx-add { height: 28px; padding: 0 14px; border-radius: 999px; font-size: 12px; font-weight: 800; background: var(--accent); color: #04121b; }
+.sfx-row .sfx-add:hover { filter: brightness(1.12); }
+.sfx-own { display: flex; gap: 8px; align-items: center; padding: 6px 6px 2px; font-size: 12px; color: #8d939c; }

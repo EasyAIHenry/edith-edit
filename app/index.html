@@ -29,7 +29,7 @@
     <div id="drop" class="drop" tabindex="0" role="button" aria-label="Drop your clips here or choose files">
       <div class="drop-icon" aria-hidden="true"><svg viewBox="0 0 48 48" width="44" height="44"><path d="M24 32V10m0 0-8 8m8-8 8 8M9 30v6a3 3 0 0 0 3 3h24a3 3 0 0 0 3-3v-6" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
       <div class="drop-title">Drop your clips here</div>
-      <div class="drop-sub">or <button id="choose" class="link" type="button">choose files</button>. <span id="drop-how">One take or many. MP4 or MOV.</span></div>
+      <div class="drop-sub">or <button id="choose" class="link" type="button">choose files</button>. <span id="drop-how">One clip or several. MP4 or MOV.</span></div>
       <input id="file-input" type="file" accept="video/*,.mp4,.mov,.m4v,.mkv,.avi,.mts,.webm" multiple hidden>
     </div>
 
@@ -54,7 +54,14 @@
 
     <form id="setup" class="setup hidden" autocomplete="off">
       <div id="clips" class="clips"></div>
-      <div class="field">
+      <div class="field hidden" id="many-field">
+        <label>You picked more than one clip. What are they?</label>
+        <div class="seg" id="many">
+          <button type="button" data-v="each" class="on"><b>Separate videos</b><span>Each clip becomes its own edited video.</span></button>
+          <button type="button" data-v="one"><b>Takes of one video</b><span>All clips are joined into one video, in the order they were filmed.</span></button>
+        </div>
+      </div>
+      <div class="field" id="pname-field">
         <label for="pname">Name this video</label>
         <input id="pname" type="text" maxlength="80" placeholder="My video">
       </div>
@@ -124,9 +131,19 @@
           <button data-v="final" type="button" disabled>Finished video</button>
         </div>
       </div>
+      <form id="chat-form" class="prompt-bar" autocomplete="off">
+        <span class="spark" aria-hidden="true">✦</span>
+        <input id="chat-text" type="text" maxlength="300" placeholder="Tell me what to change… like “tighter cuts” or “sparkle on my best words”" aria-label="Tell the editor what to change">
+        <button id="chat-send" type="submit">Send</button>
+      </form>
     </section>
 
     <aside id="plan" aria-label="Edit plan">
+      <div class="chat" id="chat">
+        <div class="panel-head"><span>TELL ME WHAT TO CHANGE</span></div>
+        <div id="chat-log" class="chat-log" aria-live="polite"></div>
+        <div id="chat-chips" class="chat-chips"></div>
+      </div>
       <div class="panel-head"><span id="plan-title">EDIT PLAN</span></div>
       <div id="steps" class="steps"></div>
       <div id="checks" class="checks hidden"></div>
@@ -136,6 +153,7 @@
     </aside>
   </main>
 
+  <nav id="batch" class="batch hidden" aria-label="The videos you started together"></nav>
   <section id="timeline" aria-label="Timeline">
     <div class="tl-bar">
       <div class="tl-tools">
@@ -151,6 +169,7 @@
         <button id="tl-add" class="ghost small" type="button" title="Add another take to this video. It is listened to, cut like the rest, and put at the end, where you can drag it into place.">Add footage</button>
         <button id="tl-text" class="ghost small" type="button" title="Put text on the picture: a title, a step, a call to action. It starts at the red line; drag it and its edges on the T1 row.">Add text</button>
         <button id="tl-broll" class="ghost small" type="button" title="Lay a clip over your voice (b-roll). It starts at the red line; drag it and its edges on the B1 row.">Add b-roll</button>
+        <button id="tl-sfx" class="ghost small" type="button" title="The sound effects library: sparkles, whooshes, risers, pops and your own sounds. Listen, then add one at the red line on the S1 row.">Sound effects</button>
         <button id="tl-order" class="ghost small hidden" type="button" title="Put every part back in the order it was filmed.">Back to filmed order</button>
         <button id="tl-caps" class="ghost small hidden" type="button" title="Captions you deleted. Click to show every caption again."></button>
         <button id="tl-hidden" class="ghost small hidden" type="button" title="B-roll whose moment was cut out of the edit. It comes back if you bring that moment back. Click to remove it for good."></button>
@@ -185,6 +204,15 @@
     <p class="sheet-note">The app window works while Edith edit is running. Start it by typing edith-edit in Terminal. Windows and iPhone are not supported yet.</p>
     <button id="in-close" class="ghost small" type="button">Close</button>
   </div>
+</div>
+<div id="sfx-lib" class="sfx-lib hidden" role="dialog" aria-labelledby="sfx-title">
+  <div class="sfx-head">
+    <h3 id="sfx-title">Sound effects</h3>
+    <button id="sfx-close" class="ghost small" type="button" aria-label="Close the sound effects library">Close</button>
+  </div>
+  <p class="sfx-note">Press ▶ to listen. <b>Add</b> puts the sound on the S1 row at the red line: a riser ends there, a whoosh peaks there, everything else starts there.</p>
+  <label class="sfx-spark">Every sparkle plays <select id="sfx-spark" aria-label="The sound every sparkle plays"></select></label>
+  <div id="sfx-list" class="sfx-list"></div>
 </div>
 <div id="cap-edit" class="cap-edit hidden" role="dialog" aria-label="Change the words of this caption">
   <div class="ce-row">
@@ -233,7 +261,11 @@
         <li><b>Move or resize a shot:</b> drag it, or drag its edges. <kbd>Delete</kbd> removes it.</li>
       </ul>
       <div><b>Sound</b><span>S1 row</span></div>
-      <ul><li><b>Music, sound effects, voice clean-up:</b> SOUND, in the panel on the right.</li></ul>
+      <ul>
+        <li><b>Add a sound effect:</b> Sound effects. Listen, then Add puts it at the red line. You hear it when you play the edit.</li>
+        <li><b>Move a sound:</b> drag it on the S1 row. <kbd>Delete</kbd> removes it. <b>The sparkle sound:</b> pick it at the top of Sound effects.</li>
+        <li><b>Music, voice clean-up:</b> SOUND, in the panel on the right.</li>
+      </ul>
       <div><b>Everything</b><span></span></div>
       <ul>
         <li><b>Undo:</b> <kbd>Cmd</kbd>+<kbd>Z</kbd>, as many steps as you need. <b>Play:</b> <kbd>Space</kbd>.</li>

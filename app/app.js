@@ -32,16 +32,22 @@
   function toast(msg, bad = false, action = null) {
     const t = $("#toast"); t.textContent = msg; t.className = "toast" + (bad ? " bad" : "") + ($("#home").classList.contains("hidden") ? "" : " low");
     if (action) t.append(h("button", { class: "ghost small", type: "button", onclick: () => { t.classList.add("hidden"); action.run(); } }, action.label));
+    toastAt = Date.now(); toastBad = bad;
     clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.add("hidden"), action ? 12000 : bad ? 7000 : 3600);
   }
-  function tween(ms, fn) { return new Promise((res) => { const t0 = performance.now(); const step = (now) => { const p = clamp((now - t0) / ms, 0, 1); fn(p); if (p < 1) requestAnimationFrame(step); else res(); }; requestAnimationFrame(step); }); }
+  let toastAt = 0, toastBad = false;
+  /** Is a note showing that should not be replaced yet (a problem, or one that only just appeared)? */
+  const toastBusy = () => !$("#toast").classList.contains("hidden") && (toastBad ? Date.now() - toastAt < 7000 : Date.now() - toastAt < 4000);
+  // (when the video is left mid-animation the drawing has nothing to draw on: the animation stops quietly)
+  let epoch = 0;                                         // goes up each time a video is opened or left: its animations stop there
+  function tween(ms, fn) { return new Promise((res) => { const t0 = performance.now(); const mine = epoch; const step = (now) => { if (mine !== epoch) return; const p = clamp((now - t0) / ms, 0, 1); try { fn(p); } catch (e) { if (S) console.error(e); return res(); } if (p < 1) requestAnimationFrame(step); else res(); }; requestAnimationFrame(step); }); }
 
   // =====================================================================================================
   // START SCREEN
   // =====================================================================================================
   let away = false;                                     // true when this window is on another device (private link): files can only be copied in
   const picked = [];                                   // { name, size, path? (chosen), file? (dropped) }
-  const choice = { pacing: "tight", captionStyle: "lime-pop", captions: true };
+  const choice = { pacing: "tight", captionStyle: "lime-pop", captions: true, many: "each" };       // many: several clips are "each" its own video, or takes of "one"
   const VIDEO = /\.(mp4|mov|m4v|mkv|avi|mts|webm)$/i;
   const SAMPLE = [{ text: "the way I like", f0: 0, f1: 40, words: [{ w: "the", f: 0 }, { w: "way", f: 3 }, { w: "I", f: 6 }, { w: "like", f: 9 }] }];
 
@@ -57,13 +63,8 @@
     if (fb) $("#fb-form").href = fb; if (com) $("#fb-community").href = com;
     $("#fb-form").classList.toggle("hidden", !fb); $("#fb-community").classList.toggle("hidden", !com);
     for (const b of ["#feedback-home", "#feedback-top"]) $(b).classList.toggle("hidden", !fb && !com);
-    $("#drop-how").textContent = away ? "They are copied to the Mac that runs Edith edit. One take or many. MP4 or MOV." : "One take or many. MP4 or MOV.";
-    const list = $("#recent-list"); list.replaceChildren();
-    for (const p of home.projects) {
-      const meta = p.edit ? `${clock(p.duration)} raw → ${clock(p.edit)} · ${p.exports ? `${p.exports} export${p.exports > 1 ? "s" : ""}` : "not exported yet"}` : p.status === "error" ? "stopped with a problem" : "not edited yet";
-      list.append(h("button", { class: "proj", type: "button", onclick: () => openProject(p.id) }, h("span", { class: "nm" }, p.name), h("span", { class: "meta" }, meta)));
-    }
-    $("#recent").classList.toggle("hidden", !home.projects.length);
+    $("#drop-how").textContent = away ? "They are copied to the Mac that runs Edith edit. One clip or several. MP4 or MOV." : "One clip or several. MP4 or MOV.";
+    renderRecent(home);
     $("#recent-folder").textContent = `Projects live in ${home.folder}`;
     const missing = [];
     if (!home.tools.ffmpeg) missing.push("ffmpeg (the video tool) is not installed");
@@ -87,6 +88,18 @@
     box.append(h("button", { type: "button", class: "style" + (!choice.captions ? " on" : ""), onclick: () => pick("none") }, h("div", { class: "none" }, "off"), h("b", {}, "No captions")));
   }
 
+  function renderRecent(home) {
+    const list = $("#recent-list"), q = home.queue || { running: null, waiting: [] };
+    const metaOf = (p) => { const at = q.waiting.indexOf(p.id); return q.running === p.id || p.status === "working" ? "being edited now" : at >= 0 ? (at === 0 ? "waiting, next in line" : `waiting, ${at + 1} in line`)
+      : p.edit ? `${clock(p.duration)} raw → ${clock(p.edit)} · ${p.exports ? `${p.exports} export${p.exports > 1 ? "s" : ""}` : "not exported yet"}` : p.status === "error" ? "stopped with a problem" : "not edited yet"; };
+    const busy = (p) => q.running === p.id || q.waiting.includes(p.id);
+    const rows = [...list.children], same = rows.length === home.projects.length && home.projects.every((p, i) => rows[i].dataset.id === p.id);
+    if (same) home.projects.forEach((p, i) => { const m = rows[i].querySelector(".meta"), text = metaOf(p); if (m.textContent !== text) m.textContent = text; rows[i].classList.toggle("busy", busy(p)); rows[i].querySelector(".nm").textContent = p.name; });
+    else list.replaceChildren(...home.projects.map((p) => h("button", { class: "proj" + (busy(p) ? " busy" : ""), type: "button", dataset: { id: p.id }, onclick: () => openProject(p.id) }, h("span", { class: "nm" }, p.name), h("span", { class: "meta" }, metaOf(p)))));
+    $("#recent").classList.toggle("hidden", !home.projects.length);
+    if (q.running || q.waiting.length) watchLine();                                   // something is in the line: keep this screen up to date
+  }
+  async function loadRecent() { try { renderRecent(await api("/api/home")); } catch {} }
   function renderPicked() {
     const box = $("#clips"); box.replaceChildren();
     for (const p of picked) box.append(h("div", { class: "clip" }, h("span", { class: "dot" }), h("span", { class: "nm" }, p.name), h("span", { class: "dim" }, p.size ? `${big(p.size)}, copied in` : p.path ? "stays where it is" : ""), p.file ? (p.bar = h("span", { class: "bar" }, h("i"))) : null,
@@ -95,7 +108,11 @@
     $("#tips").classList.toggle("hidden", !!picked.length);
     $("#demo").classList.toggle("hidden", !!picked.length || !demo);
     if (picked.length && !$("#pname").value) $("#pname").value = picked[0].name.replace(/\.[^.]+$/, "").replace(/[_-]+/g, " ").slice(0, 60);
-    $("#setup-note").textContent = picked.length > 1 ? `${picked.length} clips, joined in the order they were filmed.` : "";
+    const many = picked.length > 1, each = many && choice.many === "each";
+    $("#many-field").classList.toggle("hidden", !many);
+    $("#pname-field").classList.toggle("hidden", each);                      // separate videos are named after their clips
+    $("#go").textContent = each ? `Edit ${picked.length} videos` : "Edit it";
+    $("#setup-note").textContent = !many ? "" : each ? `${picked.length} videos, edited one after another. Each is named after its clip.` : `${picked.length} clips, joined into one video in the order they were filmed.`;
   }
   // ---- "See it work": a recording of a real edit, with the step it is on lit up beside it
   let demo = null;
@@ -185,21 +202,116 @@
     drop.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); choose(); } });
     for (const b of $("#pacing").children) b.addEventListener("click", () => { choice.pacing = b.dataset.v; for (const o of $("#pacing").children) o.classList.toggle("on", o === b); });
     $("#reset").addEventListener("click", () => { picked.length = 0; $("#pname").value = ""; renderPicked(); });
+    for (const b of $("#many").children) b.addEventListener("click", () => { choice.many = b.dataset.v; for (const o of $("#many").children) o.classList.toggle("on", o === b); renderPicked(); });
     $("#setup").addEventListener("submit", async (e) => {
       e.preventDefault(); if (!picked.length) return;
-      const go = $("#go"); go.disabled = true; go.textContent = "Setting up your project…";
+      const go = $("#go"); go.disabled = true; go.textContent = "Setting up…";
+      const { many, ...look } = choice, options = { ...look, names: $("#names").value };
+      const nameOf = (p) => p.name.replace(/\.[^.]+$/, "").replace(/[_-]+/g, " ").trim().slice(0, 60) || "My video";
+      // separate videos: one project per clip. Takes of one video (or a single clip): one project with every clip in it.
+      const groups = picked.length > 1 && many === "each" ? picked.map((p) => ({ name: nameOf(p), clips: [p] })) : [{ name: $("#pname").value || "My video", clips: [...picked] }];
+      // two clips with the same file name (two cards both holding C0001): the videos get different names
+      { const used = new Map(); for (const g of groups) { const k = g.name.toLowerCase(), n = (used.get(k) || 0) + 1; used.set(k, n); if (n > 1) g.name = `${g.name} (${n})`; } }
+      const made = [], failed = [], notes = [];
+      const batch = groups.length > 1 ? [...crypto.getRandomValues(new Uint8Array(6))].map((b) => b.toString(16).padStart(2, "0")).join("") : undefined;
       try {
-        const { id, problems } = await api("/api/projects", { method: "POST", body: { name: $("#pname").value || "My video", options: { ...choice, names: $("#names").value }, paths: picked.filter((p) => p.path).map((p) => p.path) } });
-        const drops = picked.filter((x) => x.file);
-        for (const [i, p] of drops.entries()) await upload(id, p, (how) => { go.textContent = `Copying ${drops.length > 1 ? `clip ${i + 1} of ${drops.length}` : "your clip"} in: ${how}`; });
-        if (drops.length) go.textContent = "Starting the edit…";
-        if (problems.length) toast(problems[0], true);
-        await api(`/api/projects/${enc(id)}/run`, { method: "POST" });
+        for (const [g, group] of groups.entries()) {
+          const of = groups.length > 1 ? ` (video ${g + 1} of ${groups.length})` : "";
+          let id = null;
+          try {
+            const r = await api("/api/projects", { method: "POST", body: { name: group.name, options, batch, paths: group.clips.filter((p) => p.path).map((p) => p.path) } });
+            id = r.id;
+            const drops = group.clips.filter((x) => x.file);
+            for (const [i, p] of drops.entries()) await upload(id, p, (how) => { go.textContent = `Copying ${drops.length > 1 ? `clip ${i + 1} of ${drops.length}` : "your clip"} in${of}: ${how}`; });
+            notes.push(...r.problems);                                         // a take that was left out of a video that still has others
+            made.push({ id, name: group.name });
+          } catch (err) {
+            // the start failed: the empty project it may have left is taken away again (the app refuses if anything is in it)
+            if (id) await fetchPass(`/api/projects/${enc(id)}`, { method: "DELETE" }).catch(() => {});
+            if (groups.length === 1) throw err; failed.push(`${group.name}: ${err.message}`);
+          }
+        }
+        if (!made.length) throw new Error(failed[0] || "Nothing could be started.");
+        go.textContent = "Starting the edit…";
+        let q = null; try { q = await api("/api/queue", { method: "POST", body: { ids: made.map((m) => m.id) } }); } catch (err) { notes.push(err.message); }      // they are made either way: opening one starts it
         picked.length = 0; $("#pname").value = ""; renderPicked();
-        openProject(id);
+        if (made.length > 1 || (q && q.running !== made[0].id)) watchLine(made.map((m) => m.id));
+        openProject(made[0].id);
+        const behind = q && q.running && q.running !== made[0].id;
+        // said after the video has opened (opening clears the note that was showing)
+        setTimeout(() => {
+          if (failed.length) toast(`${failed.length} clip${failed.length > 1 ? "s" : ""} could not be used. ${failed[0]}`, true);
+          else if (notes.length) toast(notes[0], true);
+          else if (behind) toast(made.length > 1 ? `${made.length} videos. Another video is being edited now; yours start when it has finished, one after another.` : "Another video is being edited now. Yours starts when it has finished.");
+          else if (made.length > 1) toast(`${made.length} videos. Edith edits them one after another; this is the first. The strip above the picture shows them all: click one to open it.`);
+        }, 700);
       } catch (err) { toast(err.message, true); }
-      go.disabled = false; go.textContent = "Edit it";
+      go.disabled = false; renderPicked();
     });
+  }
+
+  // ---- the videos that were started together: a strip in the editor that is always there, so nobody thinks only one was made.
+  /** The videos that belong with this one: the same batch, or (for videos made before batches had a name) made within seconds of each other. */
+  function siblings(home, id) {
+    const all = [...home.projects].sort((a, b) => String(a.created).localeCompare(String(b.created))), me = all.find((p) => p.id === id);
+    if (!me) return [];
+    if (me.batch) return all.filter((p) => p.batch === me.batch);
+    const i = all.indexOf(me), near = (a, b) => !a.batch && !b.batch && Math.abs(Date.parse(a.created) - Date.parse(b.created)) < 4000;
+    let lo = i, hi = i; while (lo > 0 && near(all[lo - 1], all[lo])) lo--; while (hi < all.length - 1 && near(all[hi], all[hi + 1])) hi++;
+    return all.slice(lo, hi + 1);
+  }
+  function renderBatch(home) {
+    const bar = $("#batch"), off = () => { bar.classList.add("hidden"); $("#editor").classList.remove("has-batch"); };
+    if (!pid || !home) return off();
+    const group = siblings(home, pid), q = home.queue || { running: null, waiting: [] };
+    if (group.length < 2) return off();
+    const state = (p) => (q.running === p.id || p.status === "working" ? ["now", "being edited"] : q.waiting.includes(p.id) ? ["wait", "waiting"] : p.status === "error" ? ["bad", "stopped"] : p.edit ? ["ready", p.exports ? "ready" : "edited"] : ["wait", "not edited yet"]);
+    const ready = group.filter((p) => state(p)[0] === "ready").length;
+    bar.replaceChildren(h("span", { class: "lead" }, `${group.length} videos · ${ready} ready`), ...group.map((p, i) => { const [cls, word] = state(p);
+      return h("button", { type: "button", class: `${cls}${p.id === pid ? " on" : ""}`, title: `${p.name}: ${word}. Click to open it.`, onclick: () => { if (p.id !== pid) openProject(p.id); } }, h("span", { class: "nm" }, `${i + 1}. ${p.name}`), h("span", { class: "st" }, word)); }));
+    bar.classList.remove("hidden"); $("#editor").classList.add("has-batch");
+    const on = bar.querySelector(".on"); if (on && on.scrollIntoView) on.scrollIntoView({ block: "nearest", inline: "nearest" });
+    return group.some((p) => ["now", "wait"].includes(state(p)[0]) && (q.running === p.id || q.waiting.includes(p.id) || p.status === "working"));
+  }
+  let batchTimer = null;
+  /** Keep the strip right while this video is open: at once, then every few seconds for as long as one of its videos is still to come. */
+  async function refreshBatch() {
+    clearTimeout(batchTimer); const id = pid; if (!id) return renderBatch(null);
+    let home; try { home = await api("/api/home"); } catch { return; }
+    if (pid !== id) return;
+    const more = renderBatch(home);
+    if ((home.queue.running || home.queue.waiting.length)) watchLine();
+    if (more) batchTimer = setTimeout(refreshBatch, 3000);
+  }
+
+  // ---- the line of videos waiting to be edited: say when the next one starts and how it all ended.
+  // It follows whatever is in the line (not only what this page started), so a reload or a second window keeps up.
+  let lineWatch = null;
+  function watchLine(ids = []) {
+    if (lineWatch) { for (const id of ids) lineWatch.seen.add(id); return; }
+    const w = { seen: new Set(ids), running: null, pending: null, timer: null }; lineWatch = w;
+    const tick = async () => {
+      let home; try { home = await api("/api/home"); } catch { return; }
+      if (lineWatch !== w) return;
+      const q = home.queue || { running: null, waiting: [] }, name = (id) => (home.projects.find((p) => p.id === id) || {}).name || "a video";
+      for (const id of [q.running, ...q.waiting]) if (id) w.seen.add(id);
+      if (!$("#home").classList.contains("hidden")) renderRecent(home); else renderBatch(home);
+      if (q.running && q.running !== w.running) {
+        const first = w.running === null; w.running = q.running;
+        if (!first && pid !== q.running) { const id = q.running; w.pending = () => toast(`Next video is being edited now: ${name(id)}.${q.waiting.length ? ` ${q.waiting.length} more waiting.` : ""}`, false, { label: "Watch it", run: () => openProject(id) }); }
+      }
+      if (!q.running && !q.waiting.length) {
+        clearInterval(w.timer); lineWatch = null;
+        const mine = home.projects.filter((p) => w.seen.has(p.id)), n = mine.length; if (n < 2) return;
+        const bad = mine.filter((p) => p.status === "error").length, never = mine.filter((p) => p.status !== "error" && !p.edit).length, ready = n - bad - never;
+        const parts = [`${ready} of ${n} videos are ready.`, bad ? `${bad} stopped with a problem: open ${bad > 1 ? "them" : "it"} on the start screen to see why.` : "", never ? `${never} ${never > 1 ? "have" : "has"} not been edited yet: open ${never > 1 ? "one" : "it"} to start it.` : ""].filter(Boolean);
+        const say = () => toast(ready === n ? `All ${n} videos are ready. They are on the start screen.` : parts.join(" "), bad > 0, pid ? { label: "Start screen", run: goHome } : null);
+        if (toastBusy()) setTimeout(say, 4200); else say();
+        return;
+      }
+      if (w.pending && !toastBusy()) { const say = w.pending; w.pending = null; say(); }
+    };
+    w.timer = setInterval(tick, 3000);
   }
 
   // =====================================================================================================
@@ -209,15 +321,15 @@
   const V = { live: false, replay: false, done: new Set(), active: null, shown: null, showCuts: false, mode: "edit", checksShown: 0, folds: new Set() };
   const atomEls = new Map();
   const fpsNum = () => (S && S.fps ? S.fps[0] / S.fps[1] : 25);
-  const act = (fn) => { chain = chain.then(fn).catch((e) => console.error(e)); };
+  const act = (fn) => { const mine = epoch; chain = chain.then(() => (mine === epoch ? fn() : undefined)).catch((e) => console.error(e)); };
   /** Send a change to the engine. Resolves true when it was taken, false (with the reason shown) when it was not. */
   const decide = (patch) => api(`/api/projects/${enc(pid)}/decide`, { method: "POST", body: patch }).then(() => true, (e) => { toast(e.message, true); return false; });
 
   function openProject(id) {
-    pid = id; S = null; chain = Promise.resolve(); relistens = 0; $("#toast").classList.add("hidden");
+    epoch++; pid = id; S = null; chain = Promise.resolve(); relistens = 0; $("#toast").classList.add("hidden"); refreshBatch();
     Object.assign(V, { live: false, replay: false, adding: false, ended: false, done: new Set(), active: null, shown: null, showCuts: false, mode: "edit", checksShown: 0, folds: new Set() });
     $("#home").classList.add("hidden"); $("#editor").classList.remove("hidden");
-    if (!tl) { tl = new EdithTimeline($("#tl")); tl.onSeek = seek; tl.onCut = toggleCut; tl.onMove = movePart; tl.onTrim = trimPart; tl.onShot = moveShot; tl.onSelect = renderTools; tl.onEdit = editCaption; tl.onTitle = moveTitle; tl.onEditTitle = editTitle; }
+    if (!tl) { tl = new EdithTimeline($("#tl")); tl.onSeek = seek; tl.onCut = toggleCut; tl.onMove = movePart; tl.onTrim = trimPart; tl.onShot = moveShot; tl.onSelect = renderTools; tl.onEdit = editCaption; tl.onTitle = moveTitle; tl.onEditTitle = editTitle; tl.onSound = moveSound; }
     hideCursors();
     if (es) es.close();
     listen(id);
@@ -236,7 +348,7 @@
     };
   }
   function goHome() {
-    clearTimeout(relisten); relistens = 0; if (es) es.close(); es = null; video.pause(); S = null; pid = null; $("#toast").classList.add("hidden"); shutCapEdit();
+    epoch++; clearTimeout(relisten); clearTimeout(batchTimer); $("#batch").classList.add("hidden"); $("#editor").classList.remove("has-batch"); relistens = 0; if (es) es.close(); es = null; video.pause(); S = null; pid = null; $("#toast").classList.add("hidden"); shutCapEdit();
     $("#editor").classList.add("hidden"); $("#home").classList.remove("hidden"); loadHome();
   }
 
@@ -244,7 +356,10 @@
     if (e.type === "hello") { S = e.set; hydrate(); return; }
     if (!S) return;
     Object.assign(S, e.set || {});
+    // the chat says "here is your first cut" only once there is one: check after anything that could have finished it
+    if (pid && !chats.has(pid) && S.edit && !S.running) setTimeout(() => { if (pid && !chats.has(pid) && S && S.edit && !S.running) renderChat(); }, 0);
     switch (e.type) {
+      case "queue": renderTop(); break;
       case "start":
         V.live = true; V.done = new Set(); V.shown = new Set(); V.active = null; V.checksShown = 0; V.showCuts = false; atomEls.clear();
         tl.set({ total: 0, peaks: null, edit: null, captions: [], sound: null, strip: null }); Object.assign(tl.v, { k: 0, rawIn: 0, wave: 0, marked: new Set(), caps: 0, play: null, scan: null });
@@ -286,7 +401,9 @@
     // the first time an edited video is opened in this browser, the tools guide comes up by itself, once
     if (S.edit && !S.running) { try { if (!localStorage.getItem("edith-guide-seen")) $("#guide").classList.remove("hidden"); } catch {} }
     tl.fit(); loadStrip(); renderAll(); updateStage();
-    if (!S.running && !S.atoms.length && S.project.sources.length && !S.error) api(`/api/projects/${enc(pid)}/run`, { method: "POST" }).catch((e) => toast(e.message, true));
+    // not edited yet: it joins the line (it starts at once when nothing else is being edited)
+    if (!S.running && !S.queued && !S.atoms.length && S.project.sources.length && !S.error) api("/api/queue", { method: "POST", body: { ids: [pid] } }).catch((e) => toast(e.message, true));
+    else if (!S.running && !S.queued && !S.atoms.length && S.error) { const id = pid; setTimeout(() => { if (pid === id) toast(S.error, true, { label: "Try again", run: () => api("/api/queue", { method: "POST", body: { ids: [id] } }).catch((e) => toast(e.message, true)) }); }, 400); }
   }
   function loadStrip() {
     if (!S.filmstrip) return;
@@ -294,13 +411,14 @@
     img.src = `/media/${enc(pid)}/filmstrip.jpg?v=${S.filmstrip.v || 0}`;
     tl.set({ strip: { img, ...S.filmstrip } });
   }
-  function renderAll() { renderTop(); renderTranscript(); renderPlan(); renderOptions(); renderAi(); renderExport(); renderInfo(); renderTools(); }
+  function renderAll() { renderTop(); renderTranscript(); renderPlan(); renderOptions(); renderAi(); renderExport(); renderInfo(); renderTools(); renderChat(); }
 
   // ---------------------------------------------------------------- top bar
   function renderTop() {
     const t = $("#title"); t.replaceChildren();
     if (!S) return;
     t.append(h("b", {}, S.project.name), " · 9:16");
+    if (S.queued && !S.running) t.append(" · ", h("span", { class: "lime" }, S.queued === 1 ? "waiting, next in line" : `waiting, ${S.queued} in line`));
     if (S.total) {
       t.append(` · raw ${clock(S.total)}`);
       if (S.edit) { const shown = S.total - (S.total - S.edit.duration) * tl.v.k; t.append(" → edit ", h("span", { class: "lime" }, clock(shown))); }
@@ -330,7 +448,7 @@
     $("#tl-split").disabled = !ok; $("#tl-del").disabled = !ok || !sel; $("#tl-text").disabled = !ok;
     $("#tl-words").disabled = !ok || !sel || (sel.kind !== "cap" && sel.kind !== "title");
     const part = ok && sel && (sel.kind === "part" || sel.kind === "voice") ? S.edit.segments[sel.i] : null;
-    $("#tl-del").textContent = !sel ? "Delete" : sel.kind === "broll" ? "Remove shot" : sel.kind === "title" ? "Remove text" : sel.kind === "cap" ? "Delete caption" : sel.kind === "voice" ? (part && part.mute ? "Voice on" : "Voice off") : "Delete";
+    $("#tl-del").textContent = !sel ? "Delete" : sel.kind === "broll" ? "Remove shot" : sel.kind === "title" ? "Remove text" : sel.kind === "sound" ? "Remove sound" : sel.kind === "cap" ? "Delete caption" : sel.kind === "voice" ? (part && part.mute ? "Voice on" : "Voice off") : "Delete";
     // speed belongs to a part: the menu wakes up when one is selected and shows how fast it plays
     const sp = $("#tl-speed"), pick = ok && sel && sel.kind === "part" ? S.edit.segments[sel.i] : null;
     const now = String(pick && pick.speed ? pick.speed : 1);
@@ -363,6 +481,7 @@
     const sel = tl.sel; if (!editing() || !sel) return;
     if (sel.kind === "broll") return void decide({ broll: { remove: sel.id } }).then((ok) => ok && toast("Shot removed. Undo puts it back."));
     if (sel.kind === "title") return void decide({ titles: { remove: sel.id } }).then((ok) => ok && toast("Text removed. Undo puts it back."));
+    if (sel.kind === "sound") return void decide({ sounds: { remove: sel.id } }).then((ok) => ok && toast("Sound removed. Undo puts it back."));
     // a caption alone: its words lose their caption, the picture and the voice stay
     if (sel.kind === "cap") { const words = (S.capWords || [])[sel.i]; if (!words || !words.length) return; return void decide({ noCaption: { add: words } }).then((ok) => ok && toast("Caption deleted. The picture and the voice stay. Undo puts it back.")); }
     // the voice alone: off (or back on) for that part, the picture stays
@@ -669,6 +788,7 @@
     V.shown = null; tl.fit(); playSeg = -1; V.ended = false;
     const top = $("#t-body").scrollTop; renderTranscript(); $("#t-body").scrollTop = top;
     renderTop(); renderPlan(); renderOptions(); renderExport(); renderInfo(); renderTools();
+    if (!$("#sfx-lib").classList.contains("hidden")) renderSfx();
   }
 
   // ---------------------------------------------------------------- plan panel
@@ -771,7 +891,8 @@
       h("div", { class: "opt", title: "A soft whoosh or pop where the picture punches in or out, never louder than your voice. Needs Punch in on jump cuts." }, "Sound effects",
         sel(o.sfx === "soft" ? "soft" : "off", [["off", "Off"], ["soft", "Soft, on the cuts"]], (v) => decide({ options: { sfx: v } }))),
       o.sfx === "soft" ? h("div", { class: "opt" }, files.sfx.length ? `${files.sfx.length} sound${files.sfx.length > 1 ? "s" : ""} of your own` : "Built-in whoosh and pop", h("button", { class: "mini", type: "button", title: "A file with whoosh or pop in its name replaces the built-in one.", onclick: () => addSound("sfx") }, "Use my own…")) : null,
-      h("div", { class: "opt-note" }, "You hear the sound in the finished video. The preview plays your voice as recorded."));
+      h("div", { class: "opt-note" }, "The preview plays your sound effects and sparkle chimes. Music and the voice clean-up are heard in the finished video."),
+      h("button", { class: "mini", type: "button", onclick: openSfx }, "Sound effects library…"));
     // ---- how the finished file is written
     box.append(h("h3", {}, "EXPORT"),
       h("div", { class: "opt", title: "The size of the finished 9:16 video. 1080p is right for Instagram, TikTok and Shorts." }, "Size", sel(o.exportSize || "1080", [["720", "720p (small)"], ["1080", "1080p (HD)"], ["2160", "4K"]], (v) => decide({ options: { exportSize: v } }))),
@@ -792,7 +913,7 @@
     input.click(); renderOptions();
   }
   /** Bring a music or effect file of the user's own into the project, then switch it on. */
-  function addSound(kind) {
+  function addSound(kind, fromLibrary = false) {
     const input = $("#sound-input"); input.multiple = kind === "sfx"; input.value = "";
     input.onchange = async () => {
       const list = [...input.files]; if (!list.length) return renderOptions();
@@ -804,9 +925,34 @@
         if (!r.ok) { toast(j.error || `Could not add ${f.name}.`, true); continue; }
         last = j.name;
       }
-      if (last) { toast(kind === "music" ? "Music added. Export to hear it." : "Your sounds are in. Export to hear them."); decide({ options: kind === "music" ? { music: last } : { sfx: "soft" } }); } else renderOptions();
+      if (last && fromLibrary) { toast("Your sound is in the library, under Your own. Press Add to put it at the red line."); }
+      else if (last) { toast(kind === "music" ? "Music added. Export to hear it." : "Your sounds are in. Export to hear them."); decide({ options: kind === "music" ? { music: last } : { sfx: "soft" } }); } else renderOptions();
     };
     input.click(); renderOptions();                                             // put the menu back on the real choice while the chooser is open
+  }
+  // ---- the chat box: say what to change in your own words. A built-in helper answers (no AI, nothing leaves this computer).
+  const chats = new Map();                               // project id -> [{ who, text }], so each video keeps its own talk
+  const CHAT_IDEAS = ["Sparkle on my best words", "Clean up my voice", "Same captions as my last video", "Tighter cuts"];       // our own wording, kept plain
+  function renderChat(ideas = CHAT_IDEAS) {
+    const log = $("#chat-log"), chips = $("#chat-chips"); if (!pid) return;
+    // the first line is only said once there is a first cut; until then it says what it is doing
+    if (!chats.has(pid) && S && S.edit && !S.running) chats.set(pid, [{ who: "it", text: "Here is your first cut. If you want something different, tell me in your own words." }]);
+    const talk = chats.get(pid) || [{ who: "it", wait: true, text: S && S.queued ? "This video is waiting its turn. I will have a first cut for you soon." : "I am making your first cut. Watch it happen; then tell me what you want different." }];
+    log.replaceChildren(...talk.map((m) => h("p", { class: m.who + (m.wait ? " wait" : "") }, m.text)));
+    log.scrollTop = log.scrollHeight;
+    chips.replaceChildren(...ideas.map((t) => h("button", { type: "button", onclick: () => askChat(t) }, t)));
+  }
+  let chatBusy = false;
+  async function askChat(text, typed = false) {
+    text = String(text || "").trim(); if (!text || chatBusy || !pid) return;
+    const id = pid, talk = chats.get(id) || []; chats.set(id, talk);
+    talk.push({ who: "me", text }, { who: "it", text: "…", wait: true }); if (talk.length > 60) talk.splice(1, talk.length - 60);
+    chatBusy = true; $("#chat-send").disabled = true; $("#chat-text").value = ""; renderChat();
+    let r; try { r = await api(`/api/projects/${enc(id)}/ask`, { method: "POST", body: { text } }); } catch (e) { r = { reply: e.message || "That did not work. Try again.", suggest: [] }; }
+    talk.pop(); talk.push({ who: "it", text: r.reply });
+    chatBusy = false; $("#chat-send").disabled = false;
+    // after a typed request the box keeps the cursor; after a click on a ready-made one the keys stay with the editor (Space plays)
+    if (pid === id) { renderChat(r.suggest && r.suggest.length ? r.suggest.slice(0, 5) : CHAT_IDEAS); if (typed) $("#chat-text").focus(); else if (document.activeElement && document.activeElement.closest && document.activeElement.closest("#chat")) document.activeElement.blur(); }
   }
   let connect = null;
   async function renderAi(refresh = true) {
@@ -995,6 +1141,118 @@
     }
   }
 
+  // ---------------------------------------------------------------- sound effects: the library, and hearing them in the preview
+  // Every effect the export will have is also played here, as the edit plays, at the level the export gives it (the same
+  // sums as sfxStem: the voice at -14 LUFS, effects 22 dB under it plus their lift, no peak over -12 dB).
+  const FX = { list: null, ctx: null, bufs: new Map(), lastE: null, playing: null };
+  async function fxLibrary() { if (!FX.list) { try { FX.list = (await api("/api/sfx")).sounds || []; } catch { FX.list = null; return []; } } return FX.list; }
+  const fxEntry = (key) => (FX.list || []).find((x) => x.id === key) || null;
+  const fxName = (key) => (fxEntry(key) ? fxEntry(key).name : String(key).replace(/^own:/, "").replace(/\.[^.]+$/, ""));
+  function fxAudio() {
+    if (!FX.ctx) { try { FX.ctx = new (window.AudioContext || window.webkitAudioContext)(); } catch { return null; } }
+    if (FX.ctx.state === "suspended") FX.ctx.resume().catch(() => {});
+    return FX.ctx;
+  }
+  const ownUrl = (name) => `/api/projects/${enc(pid)}/sfx-file?name=${enc(name)}`;
+  /** Where a sound on the timeline comes from: the user's own file where one replaces a built-in whoosh, pop or chime, else the library. */
+  function fxUrl(kind) {
+    const own = (S && S.sound && S.sound.own) || {};
+    if (kind.startsWith("own:")) return ownUrl(kind.slice(4));
+    if (own[kind] && (kind === "whoosh" || kind === "pop" || kind === "sparkle")) return ownUrl(own[kind]);
+    return `/api/sfx/${enc(kind)}.wav`;
+  }
+  function fxBuffer(url) {
+    if (!FX.bufs.has(url)) FX.bufs.set(url, (async () => {
+      const ctx = fxAudio(); if (!ctx) return null;
+      const r = await fetchPass(url); if (!r.ok) throw new Error("missing");
+      const buf = await ctx.decodeAudioData(await r.arrayBuffer());
+      let sum = 0, pk = 0, n = 0;
+      for (let c = 0; c < buf.numberOfChannels; c++) { const d = buf.getChannelData(c); for (let i = 0; i < d.length; i++) { sum += d[i] * d[i]; const a = Math.abs(d[i]); if (a > pk) pk = a; } n += d.length; }
+      return { buf, rms: 10 * Math.log10(sum / Math.max(1, n) + 1e-20), peak: 20 * Math.log10(pk + 1e-12) };
+    })().catch(() => { FX.bufs.delete(url); return null; }));
+    return FX.bufs.get(url);
+  }
+  /** Play one sound. level: its loudness in dB (-38.3 = as in the export under a -14 LUFS voice). offset: seconds into it. */
+  async function fxPlay(url, { lift = 0, offset = 0, level = -38.3 } = {}) {
+    const ctx = fxAudio(); if (!ctx) return null;
+    const b = await fxBuffer(url); if (!b || offset >= b.buf.duration - 0.01) return null;
+    let gain = level + lift - b.rms; if (b.peak + gain > -12) gain = -12 - b.peak;
+    const src = ctx.createBufferSource(), g = ctx.createGain(); src.buffer = b.buf; g.gain.value = Math.pow(10, gain / 20);
+    src.connect(g).connect(ctx.destination); src.start(0, Math.max(0, offset)); return src;
+  }
+  /** Called every frame with where the edit is (seconds), undefined while between parts, null when it is not playing. */
+  function fxTick(e) {
+    if (e === null || !S || !S.sound || video.paused || video.seeking || V.live || V.mode !== "edit") { FX.lastE = null; return; }
+    if (e === undefined) return;                                      // jumping over a cut: the next part carries on from here
+    const cues = S.sound.cues || [];
+    if (FX.lastE == null || e < FX.lastE - 0.05 || e - FX.lastE > 0.6) {
+      FX.lastE = e - 0.03;                                            // started, or jumped: load what this edit will play
+      for (const c of cues) fxBuffer(fxUrl(c.kind));
+    }
+    for (const c of cues) if (c.t > FX.lastE && c.t <= e) fxPlay(fxUrl(c.kind), { lift: c.lift ?? (c.kind === "sparkle" ? 4 : 0), offset: e - c.t > 0.04 ? e - c.t : 0 });
+    FX.lastE = e;
+  }
+  /** Listen to one sound in the library, on its own (louder than in the mix, so it can be heard clearly). */
+  async function hearSound(btn, url, lift) {
+    if (FX.playing) { try { FX.playing.src.stop(); } catch {} FX.playing.btn.classList.remove("on"); FX.playing.btn.textContent = "▶"; const was = FX.playing.btn; FX.playing = null; if (was === btn) return; }
+    btn.classList.add("on"); btn.textContent = "■";
+    const src = await fxPlay(url, { lift, level: -24 });
+    if (!src) { btn.classList.remove("on"); btn.textContent = "▶"; return toast("That sound could not be played.", true); }
+    FX.playing = { src, btn }; src.onended = () => { if (FX.playing && FX.playing.src === src) { btn.classList.remove("on"); btn.textContent = "▶"; FX.playing = null; } };
+  }
+  async function openSfx() {
+    if (!editing()) return toast(V.showCuts ? "Hide the cuts first, then add sound effects." : "Wait until the edit has finished, then add sound effects.");
+    fxAudio(); await fxLibrary();
+    if (!FX.list) return toast("The sound library could not be loaded. Try again.", true);
+    renderSfx(); $("#sfx-lib").classList.remove("hidden"); $("#tl-sfx").classList.add("on"); placeSfx();
+  }
+  /** The panel sits just above the timeline's buttons, on the right, and never runs off the top of the window. */
+  function placeSfx() {
+    const box = $("#sfx-lib"); if (box.classList.contains("hidden")) return;
+    const top = $("#timeline").getBoundingClientRect().top;
+    box.style.bottom = `${Math.max(8, window.innerHeight - top + 8)}px`; box.style.maxHeight = `${Math.max(220, top - 70)}px`;
+  }
+  function closeSfx() {
+    $("#sfx-lib").classList.add("hidden"); $("#tl-sfx").classList.remove("on");
+    if (FX.playing) { try { FX.playing.src.stop(); } catch {} FX.playing = null; }
+  }
+  function renderSfx() {
+    if (!S) return closeSfx();
+    const lib = FX.list || [], own = (S.sound && S.sound.files && S.sound.files.sfx) || [], short = (n) => n.replace(/\.[^.]+$/, "").slice(0, 34);
+    const sel = $("#sfx-spark"), cur = (S.sound && S.sound.sparkleSound) || "sparkle";
+    sel.replaceChildren(...[...lib.filter((x) => x.chime).map((x) => [x.id, x.name]), ...own.map((n) => [`own:${n}`, short(n)]), ["none", "No sound"]].map(([v, t]) => h("option", { value: v }, t)));
+    sel.value = cur;
+    const row = (key, name, secs, url, lift) => h("div", { class: "sfx-row" },
+      h("button", { class: "sfx-play", type: "button", title: `Listen to ${name}`, "aria-label": `Listen to ${name}`, onclick: (e) => hearSound(e.currentTarget, url, lift) }, "▶"),
+      h("span", { class: "sfx-name", title: name }, name), h("span", { class: "sfx-len" }, secs ? `${secs.toFixed(1)} s` : ""),
+      h("button", { class: "sfx-add small", type: "button", title: `Put ${name} at the red line`, onclick: () => placeSound(key) }, "Add"));
+    const groups = [];
+    for (const x of lib) { let g = groups.find((y) => y.name === x.group); if (!g) groups.push((g = { name: x.group, items: [] })); g.items.push(x); }
+    $("#sfx-list").replaceChildren(
+      ...groups.flatMap((g) => [h("h4", {}, g.name), ...g.items.map((x) => row(x.id, x.name, x.seconds, `/api/sfx/${enc(x.id)}.wav`, x.lift))]),
+      h("h4", {}, "Your own"), ...own.map((n) => row(`own:${n}`, short(n), 0, ownUrl(n), 0)),
+      h("div", { class: "sfx-own" }, h("span", {}, own.length ? "" : "A sound file of yours: a riser, a laugh, a cash register."), h("button", { class: "ghost small", type: "button", onclick: () => addSound("sfx", true) }, "Add my own…")));
+  }
+  /** Put a sound at the red line. It is tied to that moment of the footage, so it stays with those words when the edit changes. */
+  async function placeSound(key) {
+    if (!editing()) return toast("Wait until the edit has finished.");
+    if (!onTheEdit()) return;
+    const fps = fpsNum(), f = video.currentTime * fps, segs = S.edit.segments, at = (segs.find((s) => f >= s.f0 && f < s.f1 - 1) ? f : segs[0].f0) / fps + 0.001;
+    if (!(await decide({ sounds: { add: { sound: key, at } } }))) return;
+    fxPlay(key.startsWith("own:") ? ownUrl(key.slice(4)) : `/api/sfx/${enc(key)}.wav`, { lift: fxEntry(key) ? fxEntry(key).lift : 0, level: -30 });
+    toast(`${fxName(key)} added at the red line. Drag it on the S1 row; Delete removes it.`);
+  }
+  function moveSound(id, by) {
+    if (!editing()) return;
+    const c = ((S.sound && S.sound.cues) || []).find((x) => x.placed && x.id === id); if (!c) return;
+    decide({ sounds: { set: { id, at: tl.editToRaw(clamp(c.hit + by, 0, Math.max(0, S.edit.duration - 0.05)) + 0.001) } } });
+  }
+  async function pickSparkleSound(v) {
+    if (!(await decide({ options: { sparkleSound: v === "sparkle" ? "" : v } }))) return;
+    if (v !== "none") fxPlay(v.startsWith("own:") ? ownUrl(v.slice(4)) : `/api/sfx/${enc(v)}.wav`, { lift: 4, level: -30 });
+    toast(v === "none" ? "The sparkles are silent now." : (S.sparkles || []).length ? `Every sparkle plays ${fxName(v)} now.` : `Sparkles will play ${fxName(v)}. Say "sparkle on my best words" to add some.`);
+  }
+
   // ---------------------------------------------------------------- preview player
   const video = $("#video"), cc = $("#capcanvas"), cctx = cc.getContext("2d");
   let nowAtom = -1, playSeg = -1;                       // playSeg: the part of the edit that is playing (its place in the edit), -1 = not known
@@ -1042,6 +1300,7 @@
   }
   function togglePlay() {
     if (!video.dataset.src) return;
+    fxAudio();                                                   // a click or a key: the moment a browser lets a page make sound
     if (!video.paused) return video.pause();
     if (V.mode === "edit" && S.edit && S.edit.segments.length) {
       const fps = fpsNum(), f = video.currentTime * fps, last = S.edit.segments.at(-1);
@@ -1059,7 +1318,7 @@
     if (!S || !video.dataset.src) { $("#badge").textContent = ""; return; }
     const fps = fpsNum(), t = video.currentTime;
     if (V.mode === "final") {
-      showShot(null); if (video.playbackRate !== 1) video.playbackRate = 1; video.muted = false; $("#badge").textContent = "FINISHED VIDEO"; $("#time").textContent = `${clock(t)} / ${clock(video.duration || S.export.duration)}`;
+      fxTick(null); showShot(null); if (video.playbackRate !== 1) video.playbackRate = 1; video.muted = false; $("#badge").textContent = "FINISHED VIDEO"; $("#time").textContent = `${clock(t)} / ${clock(video.duration || S.export.duration)}`;
       video.style.transform = ""; tl.v.play = tl.editToRaw(t); tl.touch(); return;
     }
     if (!S.edit) { showShot(null); if (video.playbackRate !== 1) video.playbackRate = 1; video.muted = false; $("#badge").textContent = `RAW · ${clock(S.total)}`; $("#time").textContent = `${clock(t)} / ${clock(S.total)}`; tl.v.play = t; tl.touch(); return; }
@@ -1085,11 +1344,13 @@
     const rate = si >= 0 && segs[si].speed ? segs[si].speed : 1; if (video.playbackRate !== rate) video.playbackRate = rate;
     video.muted = si >= 0 && !!segs[si].mute;
     showShot(ef != null ? ef / fps : null);
-    const texts = ef != null && tl.v.caps > 0 ? titleFrames() : [];
-    if (texts.length || (ef != null && S.captions.length && tl.v.caps > 0)) cctx.scale(cc.width / 1080, cc.height / 1920);
+    fxTick(ef != null ? ef / fps : undefined);
+    const texts = ef != null && tl.v.caps > 0 ? titleFrames() : [], sparks = ef != null && tl.v.caps > 0 ? (S.sparkles || []) : [];
+    const o = { ...S.project.options, ...(S.decisions.options || {}) }, style = EdithCaptions.styleOf(o.captionStyle, S.decisions.captionStyleCustom);
+    if (texts.length || sparks.length || (ef != null && S.captions.length && tl.v.caps > 0)) cctx.scale(cc.width / 1080, cc.height / 1920);
     if (texts.length) EdithCaptions.drawTitles(cctx, 1080, 1920, texts, Math.floor(ef));          // text on screen, under the captions (as in the export)
+    if (sparks.length) EdithCaptions.drawSparkles(cctx, 1080, 1920, sparks, Math.floor(ef), style); // the stars, drawn by the same code as the export
     if (ef != null && S.captions.length && tl.v.caps > 0) {
-      const o = { ...S.project.options, ...(S.decisions.options || {}) }, style = EdithCaptions.styleOf(o.captionStyle, S.decisions.captionStyleCustom);
       EdithCaptions.draw(cctx, 1080, 1920, S.captions, Math.floor(ef), style);
       const st = EdithCaptions.stateAt(S.captions, Math.floor(ef)); tl.v.now = st ? st.ci : -1;
     } else tl.v.now = -1;
@@ -1140,6 +1401,7 @@
       if (await renewPass()) { video.load(); if (at) video.addEventListener("loadedmetadata", () => { video.currentTime = at; }, { once: true }); }
     });
     video.addEventListener("loadeddata", () => { delete video.dataset.again; });
+    $("#chat-form").addEventListener("submit", (e) => { e.preventDefault(); askChat($("#chat-text").value, true); });
     $("#tl-del").addEventListener("click", deleteSelected);
     $("#tl-words").addEventListener("click", () => { if (tl.sel && tl.sel.kind === "cap") editCaption(tl.sel.i); else if (tl.sel && tl.sel.kind === "title") editTitle(tl.sel.id); });
     $("#tl-text").addEventListener("click", addText);
@@ -1154,6 +1416,11 @@
     window.addEventListener("mousedown", (e) => { if (capEditing && !capEditing.busy && !e.target.closest("#cap-edit") && e.target.id !== "tl-words" && e.target.id !== "tl-text") clickAwayCapEdit(); }, true);
     window.addEventListener("resize", shutCapEdit);
     $("#tl-broll").addEventListener("click", () => addBroll(null));
+    $("#tl-sfx").addEventListener("click", () => ($("#sfx-lib").classList.contains("hidden") ? openSfx() : closeSfx()));
+    $("#sfx-close").addEventListener("click", closeSfx);
+    window.addEventListener("resize", placeSfx);
+    $("#sfx-lib").addEventListener("keydown", (e) => { if (e.key === "Escape") { e.preventDefault(); closeSfx(); } e.stopPropagation(); });
+    $("#sfx-spark").addEventListener("change", (e) => pickSparkleSound(e.target.value));
     $("#tl-speed").addEventListener("change", (e) => { const v = Number(e.target.value); e.target.blur(); setSpeed(v); });   // blur: Space, S, Delete and Cmd+Z work again at once
     $("#tl-caps").addEventListener("click", () => decide({ noCaption: null }).then((ok) => ok && toast("Every caption is showing again.")));
     const guide = $("#guide"), shutGuide = () => { guide.classList.add("hidden"); try { localStorage.setItem("edith-guide-seen", "1"); } catch {} };

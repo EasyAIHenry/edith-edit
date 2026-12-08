@@ -40,7 +40,7 @@ export async function hear({ pcm, sr = 16000, dir, names = "", on = () => {}, on
 
   // 2. second look: where there is a lot of sound and hardly any words, listen to that stretch on its own.
   //    Speech-to-text likes to fold "say it, stop, say it again" into one clean sentence; alone, it can't.
-  const sus = A.suspects(atoms).sort((x, y) => (y.t1 - y.t0) - (x.t1 - x.t0)).slice(0, 16);
+  const sus = A.suspects(atoms).sort((x, y) => (y.t1 - y.t0) - (x.t1 - x.t0)).slice(0, 60);   // a take of repeated lines has dozens
   let relistened = 0;
   for (const a of sus) {
     const s0 = Math.max(0, a.t0 - 0.2), s1 = Math.min(total, a.t1 + 0.2);

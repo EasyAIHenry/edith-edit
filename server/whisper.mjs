@@ -36,7 +36,9 @@ export async function transcribe({ wav, outBase, onSegment, onProgress, onChild,
   const { bin, model, ok } = findWhisper();
   if (!ok) throw new Error("Speech-to-text is not installed (whisper-cli and a model file).");
   const preset = dtwPreset(model);
-  const args = ["-m", model, "-f", wav, "-ojf", "-of", outBase, "-np", "-sns", "-l", language];
+  // "-mc 0": each stretch is heard on its own, with no memory of the text before it. With memory, a take where every
+  // line is said two or three times comes back as one clean read: the repeats lose their words and cannot be cut.
+  const args = ["-m", model, "-f", wav, "-ojf", "-of", outBase, "-np", "-sns", "-mc", "0", "-l", language];
   if (preset && fine) args.push("-dtw", preset, "-nfa");
   if (process.env.EDITH_WHISPER_ARGS) args.push(...process.env.EDITH_WHISPER_ARGS.split(" ").filter(Boolean));
   // Only the user's own names go in as a hint ("Claude Code, Codex"). A chatty primer sentence gets parroted back as

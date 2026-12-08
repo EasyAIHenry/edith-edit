@@ -6,13 +6,13 @@
 <script>
   window.__edith = {
     caps: [], style: null, W: 1080, H: 1920,
-    async setup(caps, styleKey, custom, W, H, titles) {
-      this.caps = caps; this.W = W; this.H = H; this.style = EdithCaptions.styleOf(styleKey, custom); this.titles = titles || [];
+    async setup(caps, styleKey, custom, W, H, titles, sparks) {
+      this.caps = caps; this.W = W; this.H = H; this.style = EdithCaptions.styleOf(styleKey, custom); this.titles = titles || []; this.sparks = sparks || [];
       if (document.fonts && document.fonts.ready) { try { await document.fonts.load(`${this.style.weight} 40px ${this.style.font}`); for (const t of Object.values(EdithCaptions.TITLES)) await document.fonts.load(`${t.weight} 40px ${t.font}`); await document.fonts.ready; } catch (e) {} }
       return EdithCaptions.layerBand(this.style, H, this.titles);
     },
-    plan(total) { return EdithCaptions.plan(this.caps, total, this.style, this.titles); },
-    render(states) { return EdithCaptions.renderStates(this.caps, states, this.W, this.H, this.style, this.titles); },
+    plan(total) { return EdithCaptions.plan(this.caps, total, this.style, this.titles, this.sparks); },
+    render(states) { return EdithCaptions.renderStates(this.caps, states, this.W, this.H, this.style, this.titles, this.sparks); },
   };
   window.__ready = true;
 </script>

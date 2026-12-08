@@ -41,9 +41,9 @@ class Cdp {
  * Draws the caption frames for an edit and writes one PNG per frame (links to the few distinct pictures).
  * Returns { pattern, y, frames, dir, cleanup } for ffmpeg, or null when there is no browser to draw with.
  */
-export async function renderCaptionFrames({ captions, titles = [], style, custom, totalFrames, width = 1080, height = 1920, onProgress, onChild }) {
+export async function renderCaptionFrames({ captions, titles = [], sparks = [], style, custom, totalFrames, width = 1080, height = 1920, onProgress, onChild }) {
   const bin = findBrowser();
-  if (!bin || (!captions.length && !titles.length)) return null;
+  if (!bin || (!captions.length && !titles.length && !sparks.length)) return null;
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "edith-captions-"));
   const profile = path.join(dir, "profile");
   const child = spawn(bin, ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run", "--no-default-browser-check",
@@ -67,7 +67,7 @@ export async function renderCaptionFrames({ captions, titles = [], style, custom
       return r.result.value;
     };
     for (let i = 0; i < 100; i++) { if (await evaluate("window.__ready === true")) break; await new Promise((r) => setTimeout(r, 50)); }
-    const band = await evaluate(`__edith.setup(${JSON.stringify(captions)}, ${JSON.stringify(style)}, ${JSON.stringify(custom || null)}, ${width}, ${height}, ${JSON.stringify(titles)})`);
+    const band = await evaluate(`__edith.setup(${JSON.stringify(captions)}, ${JSON.stringify(style)}, ${JSON.stringify(custom || null)}, ${width}, ${height}, ${JSON.stringify(titles)}, ${JSON.stringify(sparks)})`);
     const { keys, unique } = await evaluate(`__edith.plan(${totalFrames})`);
     const fileOf = new Map();
     for (let i = 0; i < unique.length; i += 24) {

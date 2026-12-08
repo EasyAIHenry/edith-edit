@@ -179,23 +179,51 @@
   }
 
   /** Export helper (runs in the hidden renderer page): the list of keys per frame, then PNGs for the keys asked for. */
+  // ---- sparkles: a burst of little stars around the caption when a chosen word is said ----
+  const SPARK_STEP = 2;                                  // the stars move every other frame (half as many drawings for the export)
+  /** The sparkle on screen at edit frame f: { i, step } or null. sparks: [{ f0, f1 }] in order. */
+  function sparkAt(sparks, f) { if (sparks) for (let i = sparks.length - 1; i >= 0; i--) if (f >= sparks[i].f0 && f < sparks[i].f1) return { i, step: Math.floor((f - sparks[i].f0) / SPARK_STEP) }; return null; }
+  const sparkKey = (sparks, f) => { const s = sparkAt(sparks, f); return s ? `|P${s.i}:${s.step}` : ""; };
+  /** Draws the stars for frame f, inside the caption strip (so the export's strip is enough to hold them). */
+  function drawSparkles(ctx, W, H, sparks, f, style) {
+    const at = sparkAt(sparks, f); if (!at) return;
+    const sp = sparks[at.i], steps = Math.max(1, Math.ceil((sp.f1 - sp.f0) / SPARK_STEP)), p = Math.min(1, (at.step + 0.5) / steps), unit = H / 1920, b = band(style, H);
+    let seed = (at.i * 2654435761 + 97) >>> 0; const rnd = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
+    const star = (x, y, r, rot) => { ctx.beginPath(); for (let k = 0; k < 8; k++) { const rr = k % 2 ? r * 0.26 : r, a = rot + (k * Math.PI) / 4; ctx.lineTo(x + Math.cos(a) * rr, y + Math.sin(a) * rr); } ctx.closePath(); ctx.fill(); };
+    ctx.save(); const k = shadowScale(ctx);
+    for (let n = 0; n < 9; n++) {
+      // each star has its own place, size and moment: it grows fast, twinkles, and fades, drifting outwards a little
+      const side = n % 2 ? 1 : -1, x0 = W / 2 + side * (0.12 + rnd() * 0.3) * W, y0 = b.y + b.h * (0.2 + rnd() * 0.6), size = (26 + rnd() * 46) * unit, delay = rnd() * 0.35, rot = rnd() * 0.6;
+      const q = (p - delay) / (1 - delay); if (q <= 0 || q >= 1) continue;
+      const grow = Math.sin(Math.PI * Math.pow(q, 0.55)), x = x0 + side * q * 26 * unit, y = y0 - q * 34 * unit;
+      ctx.globalAlpha = Math.min(1, grow * 1.25);
+      ctx.shadowColor = "rgba(255, 225, 74, .9)"; ctx.shadowBlur = size * 0.55 * k;
+      ctx.fillStyle = n % 3 === 0 ? "#fff6c9" : "#ffffff"; star(x, y, size * grow, rot + q * 0.5);
+    }
+    ctx.restore();
+  }
+
   // With titles the drawings cover the whole frame (a title can sit anywhere); with captions only, just the caption strip.
   const layerBand = (style, H, titles) => (titles && titles.length ? { y: 0, h: H } : band(style, H));
-  function plan(caps, totalFrames, style, titles) {
-    const keys = new Array(totalFrames), seen = new Map(), any = titles && titles.length;
-    for (let f = 0; f < totalFrames; f++) { const k = any ? keyAt(caps, f, style) + titleKey(titles, f) : keyAt(caps, f, style); keys[f] = k; if (!seen.has(k)) seen.set(k, f); }
+  function plan(caps, totalFrames, style, titles, sparks) {
+    const keys = new Array(totalFrames), seen = new Map(), any = titles && titles.length, stars = sparks && sparks.length;
+    for (let f = 0; f < totalFrames; f++) {
+      let k = any ? keyAt(caps, f, style) + titleKey(titles, f) : keyAt(caps, f, style);
+      if (stars) { const sk = sparkKey(sparks, f); if (sk) k = (k === "blank" ? "" : k) + sk; }
+      keys[f] = k; if (!seen.has(k)) seen.set(k, f);
+    }
     return { keys, unique: [...seen.entries()].map(([key, frame]) => ({ key, frame })) };
   }
-  function renderStates(caps, states, W, H, style, titles) {
+  function renderStates(caps, states, W, H, style, titles, sparks) {
     const b = layerBand(style, H, titles), cv = document.createElement("canvas"); cv.width = W; cv.height = b.h;
     const ctx = cv.getContext("2d"), out = {};
     for (const s of states) {
       ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.clearRect(0, 0, W, b.h);
-      if (s.key !== "blank") { ctx.translate(0, -b.y); if (titles && titles.length) drawTitles(ctx, W, H, titles, s.frame); draw(ctx, W, H, caps, s.frame, style); }
+      if (s.key !== "blank") { ctx.translate(0, -b.y); if (titles && titles.length) drawTitles(ctx, W, H, titles, s.frame); if (sparks && sparks.length) drawSparkles(ctx, W, H, sparks, s.frame, style); draw(ctx, W, H, caps, s.frame, style); }
       out[s.key] = cv.toDataURL("image/png");
     }
     return out;
   }
 
-  root.EdithCaptions = { STYLES, FONTS, fontStack, fontName, fontOfName, withFont, styleOf, band, layerBand, stateAt, keyAt, draw, plan, renderStates, TITLES, titleAt, drawTitles };
+  root.EdithCaptions = { STYLES, FONTS, fontStack, fontName, fontOfName, withFont, styleOf, band, layerBand, stateAt, keyAt, draw, plan, renderStates, TITLES, titleAt, drawTitles, sparkAt, drawSparkles };
 })(typeof window !== "undefined" ? window : globalThis);
